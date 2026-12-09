@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
+import 'package:image/image.dart' as img;
 import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/core/network/api_client.dart';
@@ -15,6 +16,7 @@ import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/chat/data/session_store.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
+import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
@@ -311,3 +313,40 @@ PickedPrescription pickedFile(String name, String mimeType, {int size = 2048}) =
   size: size,
   readBytes: () async => mimeType.startsWith('image/') ? tinyPng : Uint8List(size),
 );
+
+/// A real JPEG of [width] x [height], as a phone camera would return it.
+Uint8List cameraJpeg({int width = 40, int height = 30}) => img.encodeJpg(img.Image(width: width, height: height));
+
+/// A camera that returns scripted results instead of opening the phone's camera app.
+class FakePrescriptionCamera implements PrescriptionCamera {
+  /// What the next photo is: photo bytes, null (the camera was closed without a photo), or an exception to throw.
+  Object? next;
+
+  /// What [retrieveLostPhoto] gives: photo bytes, null, or an exception to throw.
+  Object? lost;
+
+  /// When set, [takePhoto] waits for it, so a test can look at the "opening" state.
+  Completer<Uint8List?>? pending;
+
+  int takeCalls = 0;
+
+  @override
+  Future<Uint8List?> takePhoto() async {
+    takeCalls++;
+    if (pending case final wait?) return wait.future;
+    return _result(next);
+  }
+
+  @override
+  Future<Uint8List?> retrieveLostPhoto() async => _result(lost);
+
+  static Uint8List? _result(Object? value) {
+    if (value is Exception) throw value;
+    return value as Uint8List?;
+  }
+}
+
+/// Prepares a camera photo at once, without the background isolate, for widget tests.
+/// The photo shows as [tinyPng] so the review screen can draw it.
+Future<PrescriptionFile> instantPhotoFile(Uint8List photo) async =>
+    PrescriptionFile(bytes: tinyPng, name: 'prescription-1700000000000.jpg', mimeType: 'image/jpeg');

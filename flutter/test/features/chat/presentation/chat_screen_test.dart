@@ -9,6 +9,7 @@ import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -16,6 +17,7 @@ void main() {
   late FakeChatApi api;
   late FakePrescriptionApi prescriptions;
   late FakePrescriptionFilePicker picker;
+  late FakePrescriptionCamera camera;
   final user = UserProfile.fromJson(userJson());
 
   Future<void> pumpChat(WidgetTester tester, {String lang = 'hi'}) async {
@@ -33,6 +35,8 @@ void main() {
           languageProvider.overrideWith(() => FixedLanguageController(lang)),
           prescriptionApiProvider.overrideWithValue(prescriptions),
           prescriptionFilePickerProvider.overrideWithValue(picker),
+          prescriptionCameraProvider.overrideWithValue(camera),
+          prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
         ],
         child: MaterialApp(
           home: Scaffold(body: ChatScreen(user: user)),
@@ -46,6 +50,7 @@ void main() {
     api = FakeChatApi();
     prescriptions = FakePrescriptionApi();
     picker = FakePrescriptionFilePicker();
+    camera = FakePrescriptionCamera();
   });
 
   testWidgets('shows the patient name, the Hindi greeting and the three suggestion chips', (tester) async {
@@ -129,5 +134,95 @@ void main() {
     expect(find.text('[Prescription Attachment: rx.pdf]'), findsOneWidget);
     expect(find.text('मैं आपकी पर्ची देख रही हूँ…'), findsOneWidget);
     expect(find.textContaining('पर्ची की जानकारी की जाँच बाकी है।'), findsOneWidget);
+  });
+
+  group('prescription photo (VdaTab.tsx:511-555, 924-936)', () {
+    const photoName = 'prescription-1700000000000.jpg';
+
+    Future<void> takePhoto(WidgetTester tester, {String label = 'फोटो खींचें'}) async {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('the photo is shown for review and nothing is sent until "पुष्टि करें और अपलोड करें"', (tester) async {
+      camera.next = cameraJpeg();
+      await pumpChat(tester);
+      await takePhoto(tester);
+
+      expect(find.byKey(const Key('photo-review')), findsOneWidget);
+      expect(find.text('पर्ची की फोटो देखें'), findsOneWidget);
+      expect(find.text('लिखावट साफ़ और पूरी दिख रही है? पुष्टि करने पर ही फोटो भेजी जाएगी।'), findsOneWidget);
+      expect(find.bySemanticsLabel('खींची हुई पर्ची'), findsOneWidget);
+      expect(find.text('फिर फोटो लें'), findsOneWidget);
+      expect(find.text('रद्द करें'), findsOneWidget);
+      expect(prescriptions.uploads, isEmpty);
+
+      await tester.tap(find.text('पुष्टि करें और अपलोड करें'));
+      await tester.pumpAndSettle();
+
+      expect(prescriptions.uploads.single.file.name, photoName);
+      expect(prescriptions.uploads.single.file.mimeType, 'image/jpeg');
+      expect(find.byKey(const Key('photo-review')), findsNothing);
+      expect(find.text('[Prescription Attachment: $photoName]'), findsOneWidget);
+      expect(find.text('मैं आपकी पर्ची देख रही हूँ…'), findsOneWidget);
+    });
+
+    testWidgets('"रद्द करें" closes the review without sending', (tester) async {
+      camera.next = cameraJpeg();
+      await pumpChat(tester);
+      await takePhoto(tester);
+      await tester.tap(find.byKey(const Key('photo-cancel')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('photo-review')), findsNothing);
+      expect(prescriptions.uploads, isEmpty);
+    });
+
+    testWidgets('"फिर फोटो लें" opens the camera again', (tester) async {
+      camera.next = cameraJpeg();
+      await pumpChat(tester);
+      await takePhoto(tester);
+      await tester.tap(find.byKey(const Key('photo-retake')));
+      await tester.pumpAndSettle();
+
+      expect(camera.takeCalls, 2);
+      expect(find.byKey(const Key('photo-review')), findsOneWidget);
+    });
+
+    testWidgets('the review is in English for English patients', (tester) async {
+      camera.next = cameraJpeg();
+      await pumpChat(tester, lang: 'en');
+      await takePhoto(tester, label: 'Take Photo');
+
+      expect(find.text('Review prescription photo'), findsOneWidget);
+      expect(find.text('Retake'), findsOneWidget);
+      expect(find.text('Cancel'), findsOneWidget);
+      expect(find.text('Confirm & Upload'), findsOneWidget);
+    });
+
+    testWidgets('closing the camera without a photo leaves the chat as it was', (tester) async {
+      camera.next = null;
+      await pumpChat(tester);
+      await takePhoto(tester);
+
+      expect(camera.takeCalls, 1);
+      expect(find.byKey(const Key('photo-review')), findsNothing);
+      expect(find.byKey(const Key('close-attachment-error')), findsNothing);
+    });
+
+    testWidgets('no camera access shows the red line under the input deck', (tester) async {
+      camera.next = const PrescriptionCameraException(CameraFailureKind.unavailable);
+      await pumpChat(tester);
+      await takePhoto(tester);
+
+      expect(find.text('कैमरा उपलब्ध नहीं है। फोन की कैमरा अनुमति जाँचें।'), findsOneWidget);
+      expect(find.byKey(const Key('photo-review')), findsNothing);
+    });
+
+    testWidgets('a photo lost when Android closed the app comes back for review when the chat opens', (tester) async {
+      camera.lost = cameraJpeg();
+      await pumpChat(tester);
+      expect(find.byKey(const Key('photo-review')), findsOneWidget);
+    });
   });
 }

@@ -14,6 +14,10 @@ class ChatInputBar extends StatefulWidget {
     required this.enabled,
     required this.onSend,
     this.onTakePhoto,
+    this.cameraOpening = false,
+    this.cameraError,
+    this.onCloseCameraError,
+    this.reviewPhoto,
     this.onPickPrescription,
     this.onSendPrescription,
     this.onMicTap,
@@ -23,8 +27,20 @@ class ChatInputBar extends StatefulWidget {
   final bool enabled;
   final ValueChanged<String> onSend;
 
-  /// PARITY TODO: the camera arrives with the camera step (VdaTab.tsx:511-555).
+  /// Opens the camera for "फोटो खींचें" (VdaTab.tsx:511-530, 941-943).
   final VoidCallback? onTakePhoto;
+
+  /// The camera is opening: the button reads "कैमरा खुल रहा है…" and is disabled (VdaTab.tsx:941-942).
+  final bool cameraOpening;
+
+  /// A camera problem, shown in the same red strip as a file problem (the PWA has one `attachmentError`).
+  final String? cameraError;
+
+  /// Clears [cameraError]: the strip's X, and choosing a file, clear it (VdaTab.tsx:460, 1017-1019).
+  final VoidCallback? onCloseCameraError;
+
+  /// The photo in the review screen. A new one clears a chosen file and the red strip (VdaTab.tsx:505-508).
+  final PrescriptionFile? reviewPhoto;
 
   /// Opens the file chooser for "पर्ची अपलोड करें" and the paperclip (VdaTab.tsx:944-946, 1037-1045).
   final Future<PickedPrescription?> Function()? onPickPrescription;
@@ -57,10 +73,33 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   @override
+  void didUpdateWidget(ChatInputBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final photo = widget.reviewPhoto;
+    // build always follows didUpdateWidget, so no setState is needed.
+    if (photo != null && !identical(photo, oldWidget.reviewPhoto)) {
+      _selectedFile = null;
+      _attachmentError = null;
+    }
+  }
+
+  @override
   void dispose() {
     _text.dispose();
     _focus.dispose();
     super.dispose();
+  }
+
+  /// VdaTab.tsx:511-515: a new attempt clears the red strip.
+  void _takePhoto() {
+    setState(() => _attachmentError = null);
+    widget.onTakePhoto?.call();
+  }
+
+  /// The strip's X clears the one error slot, whichever step set it.
+  void _closeError() {
+    setState(() => _attachmentError = null);
+    widget.onCloseCameraError?.call();
   }
 
   /// VdaTab.tsx:557-567. The file is sent without waiting, and the box and strip clear at once.
@@ -83,6 +122,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     final pick = widget.onPickPrescription;
     if (pick == null) return;
     setState(() => _attachmentError = null);
+    widget.onCloseCameraError?.call();
     final picked = await pick();
     if (picked == null || !mounted) return;
     // PARITY TODO (reports, switched off): clear the active report here (VdaTab.tsx:463).
@@ -121,11 +161,14 @@ class _ChatInputBarState extends State<ChatInputBar> {
             children: [
               Expanded(
                 child: _DeckButton(
+                  key: const Key('take-photo'),
                   icon: LucideIcons.camera,
-                  label: hi ? 'फोटो खींचें' : 'Take Photo',
+                  label: widget.cameraOpening
+                      ? (hi ? 'कैमरा खुल रहा है…' : 'Opening camera…')
+                      : (hi ? 'फोटो खींचें' : 'Take Photo'),
                   filled: true,
-                  enabled: enabled,
-                  onTap: widget.onTakePhoto,
+                  enabled: enabled && !widget.cameraOpening,
+                  onTap: _takePhoto,
                 ),
               ),
               const SizedBox(width: 8),
@@ -163,9 +206,9 @@ class _ChatInputBarState extends State<ChatInputBar> {
             const SizedBox(height: 8),
             _SelectedFileStrip(file: file, onRemove: () => setState(() => _selectedFile = null)),
           ],
-          if (_attachmentError case final error?) ...[
+          if (widget.cameraError ?? _attachmentError case final error?) ...[
             const SizedBox(height: 8),
-            _AttachmentErrorStrip(message: error, onClose: () => setState(() => _attachmentError = null)),
+            _AttachmentErrorStrip(message: error, onClose: _closeError),
           ],
           const SizedBox(height: 8),
           Row(
@@ -241,6 +284,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
 /// "फोटो खींचें" (filled green) and "पर्ची अपलोड करें" (outlined) buttons, at least 48 px tall.
 class _DeckButton extends StatelessWidget {
   const _DeckButton({
+    super.key,
     required this.icon,
     required this.label,
     required this.filled,

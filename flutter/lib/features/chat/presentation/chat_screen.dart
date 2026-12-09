@@ -11,12 +11,14 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/chat_input_bar.d
 import 'package:sehat_saathi/features/chat/presentation/widgets/emergency_card.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/message_bubble.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/offline_banner.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/prescription_photo_review.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 
 /// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck,
-/// and the SOS dial over everything.
+/// the prescription photo review over the chat, and the SOS dial over everything.
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.user});
 
@@ -29,6 +31,16 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scroll = ScrollController();
   bool _showSos = false;
+
+  @override
+  void initState() {
+    super.initState();
+    // A photo taken just before Android closed the app comes back for review (VdaTab.tsx:533-544).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      ref.read(prescriptionPhotoControllerProvider.notifier).restoreLostPhoto(lang: ref.read(languageProvider));
+    });
+  }
 
   @override
   void dispose() {
@@ -55,6 +67,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final network = ref.watch(networkStatusProvider);
     final autoVoice = ref.watch(autoVoiceControllerProvider);
     final controller = ref.read(chatControllerProvider.notifier);
+    final camera = ref.watch(prescriptionPhotoControllerProvider);
+    final photos = ref.read(prescriptionPhotoControllerProvider.notifier);
     ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
     ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
 
@@ -100,11 +114,28 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 lang: lang,
                 enabled: !chat.isProcessing,
                 onSend: controller.sendMessage,
+                onTakePhoto: () => photos.takePhoto(lang: lang),
+                cameraOpening: camera.opening,
+                cameraError: camera.error,
+                onCloseCameraError: photos.clearError,
+                reviewPhoto: camera.photo,
                 onPickPrescription: ref.read(prescriptionFilePickerProvider).pick,
                 onSendPrescription: controller.sendPrescription,
               ),
             ],
           ),
+          if (camera.photo case final photo?)
+            Positioned.fill(
+              child: PrescriptionPhotoReview(
+                photo: photo,
+                lang: lang,
+                uploading: camera.uploading,
+                chatBusy: chat.isProcessing,
+                onRetake: () => photos.takePhoto(lang: lang),
+                onCancel: photos.cancel,
+                onConfirm: () => photos.confirm(controller.sendPrescription, chatBusy: chat.isProcessing),
+              ),
+            ),
           if (_showSos)
             Positioned.fill(
               child: SosDialSheet(lang: lang, onClose: () => setState(() => _showSos = false)),

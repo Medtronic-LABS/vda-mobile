@@ -22,6 +22,7 @@ class VdaColors {
   static const emerald500 = Color(0xFF10B981);
   static const emerald400 = Color(0xFF34D399);
   static const emerald300 = Color(0xFF6EE7B7);
+  static const emerald200 = Color(0xFFA7F3D0);
   static const emerald100 = Color(0xFFD1FAE5);
   static const teal900 = Color(0xFF134E4A);
   static const teal500 = Color(0xFF14B8A6);

@@ -9,8 +9,16 @@ import '../../../../helpers/test_fakes.dart';
 void main() {
   late FakePrescriptionFilePicker picker;
   late List<(PrescriptionFile, String)> sent;
+  late int photoTaps;
+  late int cameraErrorClears;
 
-  Future<void> pumpBar(WidgetTester tester, {String lang = 'hi'}) async {
+  Future<void> pumpBar(
+    WidgetTester tester, {
+    String lang = 'hi',
+    bool cameraOpening = false,
+    String? cameraError,
+    PrescriptionFile? reviewPhoto,
+  }) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.5;
     addTearDown(tester.view.reset);
@@ -24,6 +32,11 @@ void main() {
               lang: lang,
               enabled: true,
               onSend: (_) {},
+              onTakePhoto: () => photoTaps++,
+              cameraOpening: cameraOpening,
+              cameraError: cameraError,
+              onCloseCameraError: () => cameraErrorClears++,
+              reviewPhoto: reviewPhoto,
               onPickPrescription: picker.pick,
               onSendPrescription: (file, text) => sent.add((file, text)),
             ),
@@ -41,6 +54,8 @@ void main() {
   setUp(() {
     picker = FakePrescriptionFilePicker();
     sent = [];
+    photoTaps = 0;
+    cameraErrorClears = 0;
   });
 
   testWidgets('a valid file shows the strip with its size line, and send uses the attachment text', (tester) async {
@@ -115,5 +130,65 @@ void main() {
     await tapUpload(tester);
     expect(find.byKey(const Key('selected-file')), findsNothing);
     expect(sent, isEmpty);
+  });
+
+  group('camera (VdaTab.tsx:511-530, 941-943)', () {
+    testWidgets('"फोटो खींचें" opens the camera', (tester) async {
+      await pumpBar(tester);
+      await tester.tap(find.text('फोटो खींचें'));
+      await tester.pump();
+      expect(photoTaps, 1);
+    });
+
+    testWidgets('while the camera opens, the button says so and cannot be tapped again', (tester) async {
+      await pumpBar(tester, cameraOpening: true);
+      expect(find.text('कैमरा खुल रहा है…'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('take-photo')));
+      await tester.pump();
+      expect(photoTaps, 0);
+
+      await pumpBar(tester, lang: 'en', cameraOpening: true);
+      expect(find.text('Opening camera…'), findsOneWidget);
+    });
+
+    testWidgets('a camera problem shows in the red strip, and its X clears it', (tester) async {
+      await pumpBar(tester, cameraError: 'फोटो नहीं ली जा सकी। फिर कोशिश करें।');
+      expect(find.text('फोटो नहीं ली जा सकी। फिर कोशिश करें।'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('close-attachment-error')));
+      await tester.pump();
+      expect(cameraErrorClears, 1);
+    });
+
+    testWidgets('choosing a file clears a camera problem, as the PWA has one error line', (tester) async {
+      await pumpBar(tester, cameraError: 'फोटो नहीं ली जा सकी। फिर कोशिश करें।');
+      await tapUpload(tester);
+      expect(cameraErrorClears, 1);
+    });
+
+    testWidgets('taking a photo clears a file problem', (tester) async {
+      picker.next = pickedFile('rx.heic', 'image/heic');
+      await pumpBar(tester);
+      await tapUpload(tester);
+      expect(find.textContaining('केवल PDF'), findsOneWidget);
+
+      await tester.tap(find.text('फोटो खींचें'));
+      await tester.pump();
+      expect(find.textContaining('केवल PDF'), findsNothing);
+      expect(photoTaps, 1);
+    });
+
+    testWidgets('a photo going to review clears a chosen file (VdaTab.tsx:505-508)', (tester) async {
+      picker.next = pickedFile('rx.pdf', 'application/pdf');
+      await pumpBar(tester);
+      await tapUpload(tester);
+      expect(find.byKey(const Key('selected-file')), findsOneWidget);
+
+      await pumpBar(
+        tester,
+        reviewPhoto: PrescriptionFile(bytes: tinyPng, name: 'prescription-1.jpg', mimeType: 'image/jpeg'),
+      );
+      await tester.pump();
+      expect(find.byKey(const Key('selected-file')), findsNothing);
+    });
   });
 }
