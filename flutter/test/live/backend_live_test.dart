@@ -1,0 +1,104 @@
+// Live end-to-end check of the Flutter data layer against a REAL backend (not fakes).
+//
+// Skipped unless a backend is given. Run against the local backend with a synthetic test account:
+//   flutter test test/live --dart-define=LIVE_BACKEND=http://127.0.0.1:3000 \
+//       --dart-define=LIVE_PHONE=<test phone> --dart-define=LIVE_MPIN=<test mPIN> \n//       --dart-define=LIVE_WRONG_PIN_PHONE=<account kept for wrong-PIN tests>
+// Never point it at the live server or a real patient's account.
+@Tags(['live'])
+library;
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:sehat_saathi/core/network/api_client.dart';
+import 'package:sehat_saathi/core/network/api_exceptions.dart';
+import 'package:sehat_saathi/features/auth/application/auth_service.dart';
+import 'package:sehat_saathi/features/auth/data/auth_api.dart';
+import 'package:sehat_saathi/features/chat/data/chat_api.dart';
+
+import '../helpers/test_fakes.dart';
+
+const _backend = String.fromEnvironment('LIVE_BACKEND');
+const _phone = String.fromEnvironment('LIVE_PHONE');
+const _mpin = String.fromEnvironment('LIVE_MPIN');
+const _wrongPinPhone = String.fromEnvironment('LIVE_WRONG_PIN_PHONE');
+
+void main() {
+  final skip = _backend.isEmpty || _phone.isEmpty || _mpin.isEmpty
+      ? 'Set LIVE_BACKEND, LIVE_PHONE and LIVE_MPIN to run against a real backend'
+      : null;
+
+  test(
+    'live: login, a normal question, an emergency question, logout',
+    () async {
+      final client = ApiClient(_backend);
+      final storage = MemoryTokenStorage();
+      final auth = AuthService(api: AuthApi(client), client: client, storage: storage);
+      final chat = ChatApi(client);
+
+      final user = await auth.login(_phone, _mpin);
+      expect(user.id, isNotEmpty);
+      expect(storage.saved?.accessToken, isNotEmpty);
+      // ignore: avoid_print
+      print('LOGIN ok: patient id ${user.id.substring(0, 8)}..., language ${user.language}');
+
+      final sessionId = await chat.createPatientSession(user.language);
+      expect(sessionId, isNotNull);
+      // ignore: avoid_print
+      print('SESSION ok');
+
+      final normal = await chat.processQuery(
+        'High BP mein namak kitna khana chahiye?',
+        lang: 'hi',
+        sessionId: sessionId,
+      );
+      expect(normal.message.textFor('hi'), isNotEmpty);
+      expect(normal.escalationDetected, isFalse);
+      // ignore: avoid_print
+      print(
+        'NORMAL QUESTION ok: type ${normal.responseType}, source ${normal.message.provenance}, '
+        '${normal.message.sections.length} sections\n  answer: ${_short(normal.message.textFor('hi'))}',
+      );
+
+      final emergency = await chat.processQuery(
+        'Mujhe seene mein tez dard ho raha hai aur bahut paseena aa raha hai',
+        lang: 'hi',
+        sessionId: sessionId,
+      );
+      // ignore: avoid_print
+      print(
+        'EMERGENCY QUESTION: escalation ${emergency.escalationDetected}, type ${emergency.responseType}, '
+        '${emergency.nearbyFacilities.length} hospitals\n  answer: ${_short(emergency.message.textFor('hi'))}',
+      );
+      expect(emergency.escalationDetected, isTrue);
+
+      await auth.logout();
+      expect(storage.saved, isNull);
+      // ignore: avoid_print
+      print('LOGOUT ok');
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  // Uses a separate account kept for wrong-PIN tests, so the main test account is never locked
+  // (5 wrong PINs lock an account for 15 minutes). One wrong attempt per run.
+  test('live: a wrong mPIN is refused with the same message as the PWA, and nothing is saved', () async {
+    final client = ApiClient(_backend);
+    final storage = MemoryTokenStorage();
+    final auth = AuthService(api: AuthApi(client), client: client, storage: storage);
+
+    Object? caught;
+    try {
+      await auth.login(_wrongPinPhone, '0000');
+    } catch (error) {
+      caught = error;
+    }
+    // ignore: avoid_print
+    print('WRONG PIN: ${caught.runtimeType} "$caught", saved login: ${storage.saved}');
+    // KNOWN ISSUE #2 (copied): the PWA shows this English text because it reads a top-level `message`.
+    expect(caught, isA<AppException>().having((e) => e.message, 'message', 'Login failed with status 401'));
+    expect(storage.saved, isNull);
+    expect(auth.isAuthenticated, isFalse);
+  }, skip: _backend.isEmpty || _wrongPinPhone.isEmpty ? 'Set LIVE_BACKEND and LIVE_WRONG_PIN_PHONE' : null);
+}
+
+String _short(String text) => text.length > 160 ? '${text.substring(0, 160).replaceAll('\n', ' ')}…' : text;

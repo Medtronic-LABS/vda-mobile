@@ -1,0 +1,4 @@
+# Test tags used in this project.
+tags:
+  live:
+    description: Runs against a real backend. Skipped unless LIVE_BACKEND, LIVE_PHONE and LIVE_MPIN are passed with --dart-define.

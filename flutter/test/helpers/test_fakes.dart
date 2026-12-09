@@ -1,0 +1,313 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+import 'package:sehat_saathi/app/language_controller.dart';
+import 'package:sehat_saathi/core/audio/chime_player.dart';
+import 'package:sehat_saathi/core/network/api_client.dart';
+import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
+import 'package:sehat_saathi/features/auth/application/auth_service.dart';
+import 'package:sehat_saathi/features/auth/data/auth_api.dart';
+import 'package:sehat_saathi/features/auth/data/token_storage.dart';
+import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/chat/data/chat_api.dart';
+import 'package:sehat_saathi/features/chat/data/session_store.dart';
+import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
+import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
+import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+
+/// Lets async work (microtasks and zero timers) finish in plain unit tests.
+Future<void> settle() async {
+  for (var i = 0; i < 20; i++) {
+    await Future<void>.delayed(Duration.zero);
+  }
+}
+
+/// A fixed UI language for tests.
+class FixedLanguageController extends LanguageController {
+  FixedLanguageController(this.initial);
+
+  final String initial;
+
+  @override
+  String build() => initial;
+}
+
+/// An auth controller that is already signed in, with no storage or network.
+class SignedInAuthController extends AuthController {
+  SignedInAuthController(this.user);
+
+  final UserProfile user;
+
+  @override
+  AuthState build() => AuthState(AuthPhase.signedIn, user);
+}
+
+/// Keeps chat sessions in memory instead of phone storage.
+class MemorySessionStore extends SessionStore {
+  final Map<String, String> saved = {};
+
+  @override
+  Future<String?> read(String userId) async => saved[userId];
+
+  @override
+  Future<void> save(String userId, String sessionId) async => saved[userId] = sessionId;
+
+  @override
+  Future<void> remove(String userId) async => saved.remove(userId);
+}
+
+/// One recorded question sent to [FakeChatApi].
+typedef SentTurn = ({String text, String sessionId, String? key, String lang});
+
+/// A chat server for tests: answers at once, records every call, and can be scripted per question.
+class FakeChatApi extends ChatApi {
+  FakeChatApi() : super(ApiClient(''));
+
+  /// Session ids handed out by createPatientSession, in order.
+  final List<String> sessionIds = ['session-1', 'session-2', 'session-3'];
+  final List<String> sessionLocales = [];
+  final List<SentTurn> turns = [];
+
+  /// Decides each answer; the default is a normal answer that repeats the question.
+  FutureOr<TurnResult> Function(SentTurn turn)? onTurn;
+
+  @override
+  Future<String?> createPatientSession(String locale) async {
+    sessionLocales.add(locale);
+    return sessionIds.removeAt(0);
+  }
+
+  @override
+  Future<TurnResult> processQuery(
+    String query, {
+    required String lang,
+    String? sessionId,
+    bool prescriptionContextRequired = false,
+    String? idempotencyKey,
+  }) async {
+    final turn = (text: query, sessionId: sessionId ?? '', key: idempotencyKey, lang: lang);
+    turns.add(turn);
+    return (onTurn ?? (t) => answerFor('Answer: ${t.text}'))(turn);
+  }
+}
+
+/// A normal (or emergency, or clinical-review) answer for scripted tests.
+TurnResult answerFor(
+  String text, {
+  String responseType = 'answer',
+  bool escalation = false,
+  String? provenance,
+  List<ClinicalReviewFacility> facilities = const [],
+}) => TurnResult(
+  message: ChatMessage(
+    id: 'turn-msg-${text.hashCode}',
+    sender: 'vda',
+    text: text,
+    textHi: text,
+    timestamp: '10:00 am',
+    isEscalationTrigger: escalation,
+    provenance: provenance,
+    audioAvailable: true,
+  ),
+  escalationDetected: escalation,
+  responseType: responseType,
+  nearbyFacilities: facilities,
+);
+
+/// Answers HTTP calls without a network. The handler decides the reply for each request.
+class FakeHttpAdapter implements HttpClientAdapter {
+  FakeHttpAdapter(this.handler);
+
+  final ResponseBody Function(RequestOptions request) handler;
+  final List<RequestOptions> requests = [];
+
+  @override
+  Future<ResponseBody> fetch(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream,
+    Future<void>? cancelFuture,
+  ) async {
+    requests.add(options);
+    return handler(options);
+  }
+
+  @override
+  void close({bool force = false}) {}
+}
+
+ResponseBody jsonReply(int status, Object body) => ResponseBody.fromString(
+  jsonEncode(body),
+  status,
+  headers: {
+    Headers.contentTypeHeader: [Headers.jsonContentType],
+  },
+);
+
+/// Keeps credentials in memory instead of the phone's secure storage.
+class MemoryTokenStorage extends TokenStorage {
+  StoredCredentials? saved;
+
+  @override
+  Future<StoredCredentials?> getCredentials() async => saved;
+
+  @override
+  Future<void> setCredentials(StoredCredentials credentials) async => saved = credentials;
+
+  @override
+  Future<void> remove() async => saved = null;
+}
+
+class RecordingChimePlayer implements ChimePlayer {
+  final List<String> played = [];
+
+  @override
+  void play(String type) => played.add(type);
+}
+
+Map<String, dynamic> userJson({String id = 'user-1', String language = 'hi'}) => {
+  'id': id,
+  'phone': '9876543210',
+  'fullName': 'Test Patient',
+  'age': 45,
+  'gender': 'male',
+  'state': 'Haryana',
+  'district': 'Faridabad',
+  'language': language,
+};
+
+Map<String, dynamic> authJson({String token = 'access-1', String? refreshToken = 'refresh-1', String? userId}) => {
+  'token': token,
+  'refreshToken': ?refreshToken,
+  'expiresAt': DateTime.now().add(const Duration(hours: 12)).toUtc().toIso8601String(),
+  'user': userJson(id: userId ?? 'user-1'),
+};
+
+/// A login service for screen tests: answers at once, no network. Records what it was asked.
+class FakeAuthService extends AuthService {
+  FakeAuthService() : this._(ApiClient(''));
+
+  FakeAuthService._(ApiClient client) : super(api: AuthApi(client), client: client, storage: MemoryTokenStorage());
+
+  final List<(String phone, String pin)> logins = [];
+  final List<SignupRequest> signups = [];
+
+  /// Set to false to test the "login not saved securely" banner.
+  bool persisted = true;
+
+  @override
+  bool get isSessionPersisted => persisted;
+
+  /// When set, login fails with this error (for example the server refusing a wrong PIN).
+  Object? loginError;
+
+  @override
+  Future<UserProfile> login(String phone, String pin) async {
+    logins.add((phone, pin));
+    final error = loginError;
+    if (error != null) throw error;
+    return UserProfile.fromJson(userJson());
+  }
+
+  @override
+  Future<UserProfile> signup(SignupRequest request) async {
+    signups.add(request);
+    return UserProfile.fromJson(userJson());
+  }
+
+  /// True once something signed the patient out (for example after a 401).
+  bool invalidated = false;
+
+  @override
+  Future<void> invalidateAuthentication() async => invalidated = true;
+
+  final List<ProfileUpdate> profileUpdates = [];
+
+  /// When set, a profile save fails with this error.
+  Object? updateError;
+
+  /// When set, a profile save waits for it (to see "Saving...").
+  Completer<void>? updateGate;
+
+  @override
+  Future<UserProfile> updateProfile(ProfileUpdate update) async {
+    profileUpdates.add(update);
+    await updateGate?.future;
+    final error = updateError;
+    if (error != null) throw error;
+    return UserProfile.fromJson({...userJson(), ...update.toJson()});
+  }
+
+  int logouts = 0;
+
+  /// When set, logout fails with this error.
+  Object? logoutError;
+
+  @override
+  Future<void> logout() async {
+    logouts++;
+    final error = logoutError;
+    if (error != null) throw error;
+  }
+}
+
+/// An AuthService wired to a fake network and in-memory storage.
+class TestAuthSetup {
+  TestAuthSetup(ResponseBody Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
+    client = ApiClient('http://test', dio: Dio()..httpClientAdapter = adapter);
+    service = AuthService(api: AuthApi(client), client: client, storage: storage);
+  }
+
+  final FakeHttpAdapter adapter;
+  final MemoryTokenStorage storage = MemoryTokenStorage();
+  late final ApiClient client;
+  late final AuthService service;
+}
+
+/// A prescription service with no network: records uploads and answers from [onUpload] / [onCurrent].
+class FakePrescriptionApi extends PrescriptionApi {
+  FakePrescriptionApi() : super(ApiClient(''));
+
+  final List<({String sessionId, PrescriptionFile file})> uploads = [];
+  PrescriptionRecord Function(PrescriptionFile file) onUpload = (_) =>
+      const PrescriptionRecord(id: 'rec-1', extractionStatus: 'EXTRACTED', verificationStatus: 'PENDING_VERIFICATION');
+  CurrentPrescriptionState Function() onCurrent = () => const CurrentPrescriptionState();
+  int statusChecks = 0;
+
+  @override
+  Future<PrescriptionRecord> upload(String sessionId, PrescriptionFile file) async {
+    uploads.add((sessionId: sessionId, file: file));
+    return onUpload(file);
+  }
+
+  @override
+  Future<CurrentPrescriptionState> current(String sessionId) async {
+    statusChecks++;
+    return onCurrent();
+  }
+}
+
+/// A file chooser that returns [next] instead of opening a dialog.
+class FakePrescriptionFilePicker extends PrescriptionFilePicker {
+  FakePrescriptionFilePicker();
+
+  PickedPrescription? next;
+
+  @override
+  Future<PickedPrescription?> pick() async => next;
+}
+
+/// A valid 1 x 1 PNG, so image thumbnails can be drawn in widget tests.
+final tinyPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+);
+
+/// A picked file that reports [size] bytes. An image reads as [tinyPng]; anything else as [size] zero bytes.
+PickedPrescription pickedFile(String name, String mimeType, {int size = 2048}) => PickedPrescription(
+  name: name,
+  mimeType: mimeType,
+  size: size,
+  readBytes: () async => mimeType.startsWith('image/') ? tinyPng : Uint8List(size),
+);

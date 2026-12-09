@@ -1,0 +1,509 @@
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sehat_saathi/app/theme.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_file_rules.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+
+/// The bottom input deck of the chat, copied from the PWA (VdaTab.tsx:939-1090): photo and upload buttons,
+/// suggestion chips, the text box with its send button, and the big microphone button.
+/// Everything is disabled while an answer is being prepared.
+class ChatInputBar extends StatefulWidget {
+  const ChatInputBar({
+    super.key,
+    required this.lang,
+    required this.enabled,
+    required this.onSend,
+    this.onTakePhoto,
+    this.onPickPrescription,
+    this.onSendPrescription,
+    this.onMicTap,
+  });
+
+  final String lang;
+  final bool enabled;
+  final ValueChanged<String> onSend;
+
+  /// PARITY TODO: the camera arrives with the camera step (VdaTab.tsx:511-555).
+  final VoidCallback? onTakePhoto;
+
+  /// Opens the file chooser for "पर्ची अपलोड करें" and the paperclip (VdaTab.tsx:944-946, 1037-1045).
+  final Future<PickedPrescription?> Function()? onPickPrescription;
+
+  /// Sends the chosen file with the typed text, or "[Prescription Attachment: <name>]" when nothing was typed.
+  final void Function(PrescriptionFile file, String text)? onSendPrescription;
+
+  /// PARITY TODO: voice recording arrives with the voice step (VdaTab.tsx:1067-1088).
+  final VoidCallback? onMicTap;
+
+  @override
+  State<ChatInputBar> createState() => _ChatInputBarState();
+}
+
+class _ChatInputBarState extends State<ChatInputBar> {
+  final _text = TextEditingController();
+  final _focus = FocusNode();
+
+  /// The checked file waiting to be sent, shown in the file strip (VdaTab.tsx:987-1013).
+  PrescriptionFile? _selectedFile;
+
+  /// The red strip for a file that cannot be sent (VdaTab.tsx:1015-1022).
+  String? _attachmentError;
+
+  @override
+  void initState() {
+    super.initState();
+    _text.addListener(() => setState(() {}));
+    _focus.addListener(() => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _text.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  /// VdaTab.tsx:557-567. The file is sent without waiting, and the box and strip clear at once.
+  void _send() {
+    final text = _text.text.trim();
+    final file = _selectedFile;
+    if ((text.isEmpty && file == null) || !widget.enabled) return;
+    if (file != null) {
+      widget.onSendPrescription?.call(file, text.isNotEmpty ? text : '[Prescription Attachment: ${file.name}]');
+    } else {
+      widget.onSend(text);
+    }
+    _text.clear();
+    setState(() => _selectedFile = null);
+  }
+
+  /// VdaTab.tsx:459-483: check the type, then the size, then keep the file.
+  /// KNOWN ISSUE #45 (copied): a rejected file does not clear a file chosen earlier.
+  Future<void> _pickPrescription() async {
+    final pick = widget.onPickPrescription;
+    if (pick == null) return;
+    setState(() => _attachmentError = null);
+    final picked = await pick();
+    if (picked == null || !mounted) return;
+    // PARITY TODO (reports, switched off): clear the active report here (VdaTab.tsx:463).
+    final error = prescriptionFileError(mimeType: picked.mimeType, size: picked.size, lang: widget.lang);
+    if (error != null) {
+      setState(() => _attachmentError = error);
+      return;
+    }
+    final bytes = await picked.readBytes();
+    if (!mounted) return;
+    setState(() => _selectedFile = PrescriptionFile(bytes: bytes, name: picked.name, mimeType: picked.mimeType));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final hi = widget.lang == 'hi';
+    final enabled = widget.enabled;
+    // Chip labels from the PWA dictionary (utils/i18n.ts:53-56, 256-259). The lab-report chip is behind
+    // the switched-off Reports flag, as in the PWA.
+    final chips = <(IconData, Color, String)>[
+      (LucideIcons.pill, VdaColors.blue400, hi ? 'मेरी दवाइयों का समय' : 'My medication schedule'),
+      (LucideIcons.building2, VdaColors.amber400, hi ? 'नजदीकी सरकारी अस्पताल' : 'Nearby ABDM hospital'),
+      (LucideIcons.award, VdaColors.purple400, hi ? 'आयुष्मान भारत योजना लाभ' : 'Ayushman PM-JAY coverage'),
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: VdaColors.slate950.withValues(alpha: 0.95),
+        border: Border(top: BorderSide(color: VdaColors.slate800.withValues(alpha: 0.8))),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _DeckButton(
+                  icon: LucideIcons.camera,
+                  label: hi ? 'फोटो खींचें' : 'Take Photo',
+                  filled: true,
+                  enabled: enabled,
+                  onTap: widget.onTakePhoto,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _DeckButton(
+                  icon: LucideIcons.upload,
+                  label: hi ? 'पर्ची अपलोड करें' : 'Upload Prescription',
+                  filled: false,
+                  enabled: enabled,
+                  onTap: _pickPrescription,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.only(bottom: 4),
+            child: Row(
+              children: [
+                for (final (icon, color, label) in chips) ...[
+                  _SuggestionChip(
+                    icon: icon,
+                    iconColor: color,
+                    label: label,
+                    enabled: enabled,
+                    onTap: () => widget.onSend(label),
+                  ),
+                  const SizedBox(width: 6),
+                ],
+              ],
+            ),
+          ),
+          if (_selectedFile case final file?) ...[
+            const SizedBox(height: 8),
+            _SelectedFileStrip(file: file, onRemove: () => setState(() => _selectedFile = null)),
+          ],
+          if (_attachmentError case final error?) ...[
+            const SizedBox(height: 8),
+            _AttachmentErrorStrip(message: error, onClose: () => setState(() => _attachmentError = null)),
+          ],
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              Expanded(child: _textBox(hi, enabled)),
+              const SizedBox(width: 8),
+              _MicButton(enabled: enabled, onTap: widget.onMicTap),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _textBox(bool hi, bool enabled) {
+    final hasText = _text.text.trim().isNotEmpty || _selectedFile != null;
+    final selectedName = _selectedFile?.name;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+      decoration: BoxDecoration(
+        color: VdaColors.slate900.withValues(alpha: 0.9),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: _focus.hasFocus ? VdaColors.emerald500.withValues(alpha: 0.6) : VdaColors.slate800),
+      ),
+      child: Row(
+        children: [
+          GestureDetector(
+            key: const Key('chat-attach'),
+            onTap: enabled ? _pickPrescription : null,
+            child: const Padding(
+              padding: EdgeInsets.all(4),
+              child: Icon(LucideIcons.paperclip, size: 16, color: VdaColors.slate400),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: TextField(
+              key: const Key('chat-input'),
+              controller: _text,
+              focusNode: _focus,
+              enabled: enabled,
+              textInputAction: TextInputAction.send,
+              onSubmitted: (_) => _send(),
+              style: const TextStyle(fontSize: 12, color: Colors.white),
+              decoration: InputDecoration.collapsed(
+                // KNOWN ISSUE #40 (copied): "Ask about …" is English only.
+                hintText: selectedName != null
+                    ? 'Ask about $selectedName...'
+                    : hi
+                    ? 'संदेश लिखें या माइक दबाकर बोलें...'
+                    : 'Type a query or tap microphone...',
+                hintStyle: const TextStyle(fontSize: 12, color: VdaColors.slate500),
+              ),
+            ),
+          ),
+          // The send button appears only when there is text or a file (VdaTab.tsx:1055-1063).
+          if (hasText)
+            GestureDetector(
+              key: const Key('chat-send'),
+              onTap: enabled ? _send : null,
+              child: Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(color: VdaColors.emerald500, borderRadius: BorderRadius.circular(12)),
+                child: const Icon(LucideIcons.send, size: 14, color: VdaColors.slate950),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+/// "फोटो खींचें" (filled green) and "पर्ची अपलोड करें" (outlined) buttons, at least 48 px tall.
+class _DeckButton extends StatelessWidget {
+  const _DeckButton({
+    required this.icon,
+    required this.label,
+    required this.filled,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool filled;
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final foreground = filled ? Colors.white : VdaColors.emerald100;
+    return Opacity(
+      opacity: enabled ? 1 : 0.5,
+      child: GestureDetector(
+        onTap: enabled ? onTap : null,
+        child: Container(
+          constraints: const BoxConstraints(minHeight: 48),
+          padding: const EdgeInsets.symmetric(horizontal: 8),
+          decoration: BoxDecoration(
+            color: filled ? VdaColors.emerald700 : null,
+            borderRadius: BorderRadius.circular(12),
+            border: filled ? null : Border.all(color: VdaColors.emerald500.withValues(alpha: 0.7)),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 20, color: foreground),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  label,
+                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: foreground),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// One suggestion chip; tapping sends its label as a normal question (VdaTab.tsx:949-984).
+class _SuggestionChip extends StatelessWidget {
+  const _SuggestionChip({
+    required this.icon,
+    required this.iconColor,
+    required this.label,
+    required this.enabled,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final Color iconColor;
+  final String label;
+  final bool enabled;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Opacity(
+      opacity: enabled ? 1 : 0.4,
+      child: GestureDetector(
+        onTap: enabled ? onTap : null,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: VdaColors.slate900.withValues(alpha: 0.9),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: VdaColors.slate800),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: iconColor),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: VdaColors.slate300),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The big thumb-friendly microphone button (VdaTab.tsx:1067-1088). The recording state comes with voice.
+class _MicButton extends StatelessWidget {
+  const _MicButton({required this.enabled, required this.onTap});
+
+  final bool enabled;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      label: 'Tap to speak with VDA Voice Assistant',
+      button: true,
+      enabled: enabled,
+      excludeSemantics: true,
+      child: Opacity(
+        opacity: enabled ? 1 : 0.5,
+        child: GestureDetector(
+          key: const Key('chat-mic'),
+          onTap: enabled ? onTap : null,
+          child: Container(
+            width: 44,
+            height: 44,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(16),
+              gradient: const LinearGradient(
+                begin: Alignment.bottomLeft,
+                end: Alignment.topRight,
+                colors: [VdaColors.emerald500, VdaColors.teal400],
+              ),
+              border: Border.all(color: VdaColors.emerald400.withValues(alpha: 0.3), width: 2),
+              boxShadow: [
+                BoxShadow(
+                  color: VdaColors.emerald950.withValues(alpha: 0.6),
+                  blurRadius: 25,
+                  spreadRadius: -5,
+                  offset: const Offset(0, 20),
+                ),
+              ],
+            ),
+            child: const Icon(LucideIcons.mic, size: 20, color: VdaColors.slate950),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The chosen file above the input row: thumbnail or file icon, name, "123.4 KB • JPEG" and an X
+/// (VdaTab.tsx:987-1013).
+class _SelectedFileStrip extends StatelessWidget {
+  const _SelectedFileStrip({required this.file, required this.onRemove});
+
+  final PrescriptionFile file;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      key: const Key('selected-file'),
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: VdaColors.slate900,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: VdaColors.emerald500.withValues(alpha: 0.4)),
+        boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 15, offset: Offset(0, 10), spreadRadius: -3)],
+      ),
+      child: Row(
+        children: [
+          if (file.isImage)
+            ClipRRect(
+              borderRadius: BorderRadius.circular(8),
+              child: Container(
+                width: 36,
+                height: 36,
+                foregroundDecoration: BoxDecoration(
+                  border: Border.all(color: VdaColors.slate700),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Image.memory(file.bytes, fit: BoxFit.cover, semanticLabel: 'Preview'),
+              ),
+            )
+          else
+            Container(
+              width: 32,
+              height: 32,
+              decoration: BoxDecoration(
+                color: VdaColors.emerald500.withValues(alpha: 0.2),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: const Icon(LucideIcons.fileText, size: 16, color: VdaColors.emerald400),
+            ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  file.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 12,
+                    height: 16 / 12,
+                    fontWeight: FontWeight.w700,
+                    color: VdaColors.slate200,
+                  ),
+                ),
+                Text(
+                  prescriptionFileSizeLine(file.size, file.mimeType),
+                  style: const TextStyle(fontSize: 10, height: 15 / 10, color: VdaColors.slate400),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Semantics(
+            button: true,
+            label: 'Remove attachment', // English only, as in the PWA
+            excludeSemantics: true,
+            child: GestureDetector(
+              key: const Key('remove-file'),
+              onTap: onRemove,
+              child: Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(color: VdaColors.slate800, borderRadius: BorderRadius.circular(8)),
+                child: const Icon(LucideIcons.x, size: 14, color: VdaColors.slate400),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// The red strip for a file that cannot be sent, with an X (VdaTab.tsx:1015-1022).
+class _AttachmentErrorStrip extends StatelessWidget {
+  const _AttachmentErrorStrip({required this.message, required this.onClose});
+
+  final String message;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    return Semantics(
+      liveRegion: true,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: VdaColors.red950.withValues(alpha: 0.8),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: VdaColors.red500.withValues(alpha: 0.4)),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                message,
+                style: const TextStyle(fontSize: 12, height: 16 / 12, color: VdaColors.red300),
+              ),
+            ),
+            GestureDetector(
+              key: const Key('close-attachment-error'),
+              onTap: onClose,
+              child: const Icon(LucideIcons.x, size: 14, color: VdaColors.red400),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

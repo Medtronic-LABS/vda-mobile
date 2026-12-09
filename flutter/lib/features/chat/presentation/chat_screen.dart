@@ -1,0 +1,116 @@
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:sehat_saathi/app/language_controller.dart';
+import 'package:sehat_saathi/app/theme.dart';
+import 'package:sehat_saathi/core/network/network_status.dart';
+import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/chat/application/auto_voice_controller.dart';
+import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/chat_header.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/chat_input_bar.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/emergency_card.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/message_bubble.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/offline_banner.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+
+/// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck,
+/// and the SOS dial over everything.
+class ChatScreen extends ConsumerStatefulWidget {
+  const ChatScreen({super.key, required this.user});
+
+  final UserProfile user;
+
+  @override
+  ConsumerState<ChatScreen> createState() => _ChatScreenState();
+}
+
+class _ChatScreenState extends ConsumerState<ChatScreen> {
+  final _scroll = ScrollController();
+  bool _showSos = false;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  /// Keep the newest message in view, as the PWA does on every change (VdaTab.tsx:113-117).
+  void _scrollToBottom() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!_scroll.hasClients) return;
+      _scroll.animateTo(
+        _scroll.position.maxScrollExtent,
+        duration: const Duration(milliseconds: 250),
+        curve: Curves.easeOut,
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final chat = ref.watch(chatControllerProvider);
+    final lang = ref.watch(languageProvider);
+    final network = ref.watch(networkStatusProvider);
+    final autoVoice = ref.watch(autoVoiceControllerProvider);
+    final controller = ref.read(chatControllerProvider.notifier);
+    ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
+    ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
+
+    final wide = MediaQuery.sizeOf(context).width >= 640;
+    final emergency = chat.emergency;
+    final items = <Widget>[
+      for (final message in chat.messages)
+        MessageBubble(
+          key: ValueKey(message.id),
+          message: message,
+          lang: lang,
+          below: message.isUser && emergency?.messageId == message.id
+              ? EmergencyCard(facilities: emergency!.facilities, lang: lang, onBack: controller.dismissEmergency)
+              : null,
+        ),
+      if (network != NetworkState.online) OfflineBanner(state: network, lang: lang),
+      if (chat.isProcessing) ProcessingIndicator(lang: lang),
+    ];
+
+    return ColoredBox(
+      color: VdaColors.slate950,
+      child: Stack(
+        children: [
+          Column(
+            children: [
+              ChatHeader(
+                patientName: widget.user.fullName,
+                lang: lang,
+                autoVoiceEnabled: autoVoice,
+                onToggleAutoVoice: ref.read(autoVoiceControllerProvider.notifier).toggle,
+                onOpenSos: () => setState(() => _showSos = !_showSos),
+              ),
+              Expanded(
+                child: ListView.separated(
+                  controller: _scroll,
+                  padding: EdgeInsets.symmetric(horizontal: wide ? 16 : 14, vertical: 14),
+                  itemCount: items.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 14), // space-y-3.5
+                  itemBuilder: (_, index) => items[index],
+                ),
+              ),
+              ChatInputBar(
+                lang: lang,
+                enabled: !chat.isProcessing,
+                onSend: controller.sendMessage,
+                onPickPrescription: ref.read(prescriptionFilePickerProvider).pick,
+                onSendPrescription: controller.sendPrescription,
+              ),
+            ],
+          ),
+          if (_showSos)
+            Positioned.fill(
+              child: SosDialSheet(lang: lang, onClose: () => setState(() => _showSos = false)),
+            ),
+        ],
+      ),
+    );
+  }
+}
