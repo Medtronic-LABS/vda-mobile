@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminder_service.dart';
 import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
@@ -229,6 +230,37 @@ class MedicineRemindersController extends Notifier<MedicineRemindersState> {
   // ---------------------------------------------------------------------------------------------------------------
 
   String? get _sessionId => ref.read(chatControllerProvider).sessionId;
+
+  /// What the Medicines tab's "रिमाइंडर समय चुनें" and "पर्ची अपलोड करें" buttons do
+  /// (`openMedicineReminderConfiguration`, App.tsx:764-788). Returns true when the reminder screen should open;
+  /// [MedicineRemindersState.draft] then holds a draft to review, or null to manage the saved reminders.
+  ///
+  /// KNOWN ISSUE #50 (copied): "पर्ची अपलोड करें" also comes here, so it checks the prescription status and opens
+  /// the reminder screen; it never opens an upload.
+  Future<bool> openReminderConfiguration() async {
+    final userId = _userId;
+    final active = state.snapshot.activePrescription;
+    if (active != null && active.verificationStatus == 'VERIFIED' && active.activePlan && userId != null) {
+      final configured = state.snapshot.reminders.any(
+        (reminder) => reminder.prescriptionId == active.id && reminder.planRevision == active.planRevision,
+      );
+      state = state.copyWith(draft: () => configured ? null : localPrescriptionToReminderDraft(userId, active));
+      return true;
+    }
+    if (state.draft != null) return true;
+    // Nothing saved on the phone yet: check the server first (`refreshVerifiedPrescription(true)`, App.tsx:580-586).
+    // As in the PWA, nothing opens when there is no session or the check fails.
+    final generation = _generation;
+    try {
+      final current = await ref.read(prescriptionStatusControllerProvider.notifier).refresh();
+      if (current == null || generation != _generation) return false;
+    } catch (_) {
+      return false;
+    }
+    final verified = _activeVerifiedDraft;
+    if (verified != null) state = state.copyWith(draft: () => verified);
+    return true;
+  }
 
   Future<void> _apply(Future<MedicineReminderSnapshot> Function(String userId) action, {bool sync = false}) async {
     final userId = _userId;

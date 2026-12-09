@@ -427,11 +427,30 @@ class PrescriptionReminderDraft {
 
 /// Today's numbers for the progress card (`MedicineReminderProgress`, :136-140).
 class MedicineReminderProgress {
-  const MedicineReminderProgress({this.scheduledToday = 0, this.takenToday = 0, this.currentStreakDays = 0});
+  const MedicineReminderProgress({
+    this.scheduledToday = 0,
+    this.takenToday = 0,
+    this.currentStreakDays = 0,
+    this.week = const [],
+  });
 
   final int scheduledToday;
   final int takenToday;
   final int currentStreakDays;
+
+  /// NEW DESIGN (not in the PWA; see parity/design_deviations.md): the last 7 days, oldest first, ending today,
+  /// counted with the same rules as the streak. Empty when there is nothing to show.
+  final List<DayAdherence> week;
+}
+
+/// One day of the week strip: how many doses were due and how many were taken.
+class DayAdherence {
+  const DayAdherence({required this.date, required this.scheduled, required this.taken});
+
+  /// India date, YYYY-MM-DD.
+  final String date;
+  final int scheduled;
+  final int taken;
 }
 
 /// What the screens show (`MedicineReminderSnapshot`, :142-150).

@@ -384,6 +384,37 @@ void main() {
       now = DateTime.utc(2026, 12, 9, 3, 30);
       expect((await reminders.snapshot(patient)).progress.currentStreakDays, 0);
     });
+
+    test('NEW DESIGN: the week strip counts the last 7 days, oldest first, with the streak rules', () async {
+      final reminders = service();
+      now = DateTime.utc(2026, 12, 7, 3, 30);
+      await saveAndConfirm(reminders, verifiedDraft());
+      await takeAll(reminders);
+      now = DateTime.utc(2026, 12, 8, 3, 30);
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-0', '08:00', 'TAKEN');
+      now = DateTime.utc(2026, 12, 9, 3, 30);
+
+      final week = (await reminders.snapshot(patient)).progress.week;
+      expect(
+        [for (final day in week) day.date],
+        ['2026-12-03', '2026-12-04', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09'],
+      );
+      expect(
+        [for (final day in week) (day.scheduled, day.taken)],
+        [(0, 0), (0, 0), (0, 0), (0, 0), (3, 3), (3, 1), (3, 0)],
+        reason: 'nothing was due before the reminders started',
+      );
+    });
+
+    test('NEW DESIGN: no week strip when no reminder is on', () async {
+      final reminders = service();
+      await saveAndConfirm(reminders, verifiedDraft());
+      for (final id in ['rec-1:1:rec-1-0', 'rec-1:1:rec-1-1']) {
+        final reminder = (await reminders.snapshot(patient)).reminders.firstWhere((r) => r.id == id);
+        await reminders.updateReminder(patient, id, times: reminder.times, active: false);
+      }
+      expect((await reminders.snapshot(patient)).progress.week, isEmpty);
+    });
   });
 
   group('alarms after login, restart and logout', () {

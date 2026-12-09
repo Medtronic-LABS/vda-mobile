@@ -9,6 +9,7 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 
@@ -69,7 +70,7 @@ void main() {
     await pumpShell(tester);
     await tester.tap(find.byKey(const Key('tab-reminders')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Medicines and reminders'), findsOneWidget);
+    expect(find.text('मेरी दवाइयां व रिमाइंडर'), findsOneWidget); // the real Medicines tab
     expect(chime.played, ['start']);
   });
 
@@ -128,6 +129,43 @@ void main() {
     }
 
     Finder banner() => find.byKey(const Key('prescription-status-banner'));
+
+    testWidgets('Medicines: the reminder window opens over everything, and X closes it (App.tsx:1378-1391)', (
+      tester,
+    ) async {
+      prescriptions.onCurrent = () => CurrentPrescriptionState(activePlan: verifiedPlan());
+      await pumpSignedIn(tester);
+      await tester.tap(find.byKey(const Key('tab-reminders')));
+      await tester.pumpAndSettle();
+      expect(find.text('स्वास्थ्यकर्मी द्वारा सत्यापित दवाइयाँ'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('medicines-configure')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('medicine-reminders-screen')), findsOneWidget);
+      expect(find.text('इस पर्ची में डॉक्टर ने ये दवाइयाँ लिखी हैं:'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('reminders-close')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('medicine-reminders-screen')), findsNothing);
+      expect(chime.played, ['start'], reason: 'only the tab tap chimes');
+    });
+
+    testWidgets('Medicines: after a rejection, "upload another" goes back to the chat without a chime', (tester) async {
+      prescriptions.onCurrent = () => const CurrentPrescriptionState(
+        latestSubmission: PrescriptionSubmission(
+          id: 'rec-2',
+          extractionStatus: 'EXTRACTED',
+          verificationStatus: 'REJECTED',
+        ),
+      );
+      await pumpSignedIn(tester);
+      await tester.tap(find.byKey(const Key('tab-reminders')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('medicines-submit-again')));
+      await tester.pumpAndSettle();
+      expect(find.text('पर्ची स्वीकार नहीं हुई'), findsNothing, reason: 'the chat tab is showing again');
+      expect(chime.played, ['start']);
+    });
 
     void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) {
       for (final state in states) {

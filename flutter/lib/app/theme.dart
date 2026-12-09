@@ -44,6 +44,12 @@ class VdaColors {
 
   static const blue400 = Color(0xFF60A5FA);
   static const purple400 = Color(0xFFC084FC);
+
+  // NEW DESIGN (Medicines tab dose-time pictures and states; see parity/design_deviations.md).
+  static const amber200 = Color(0xFFFDE68A);
+  static const orange400 = Color(0xFFFB923C);
+  static const indigo300 = Color(0xFFA5B4FC);
+  static const red200 = Color(0xFFFECACA);
 }
 
 /// Tailwind `font-mono` (used for the phone number, PIN and splash text).

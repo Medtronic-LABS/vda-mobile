@@ -12,6 +12,9 @@ import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/reminders/presentation/medicine_reminders_screen.dart';
+import 'package:sehat_saathi/features/reminders/presentation/medicines_tab.dart';
 import 'package:sehat_saathi/features/shell/presentation/tab_placeholder.dart';
 
 /// The bottom tabs that patients can reach today (PWA App.tsx:1488-1573).
@@ -34,6 +37,9 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   AppTab _active = AppTab.vda;
+
+  /// The full-screen reminder window over everything, tab bar included (`isMedicineRemindersOpen`, App.tsx:1378-1391).
+  bool _remindersOpen = false;
 
   // Prescription status checks (App.tsx:722-748): once per patient and session, every 60 s while the app is
   // visible, and each time it becomes visible again. The PWA has no other trigger yet (push comes later).
@@ -92,6 +98,21 @@ class _AppShellState extends ConsumerState<AppShell> {
     setState(() => _active = tab);
   }
 
+  /// Back to the chat without the tab chime, closing the reminder window (App.tsx:1447-1450).
+  void _goToChat() => setState(() {
+    _remindersOpen = false;
+    _active = AppTab.vda;
+  });
+
+  /// `openMedicineReminderConfiguration` (App.tsx:764-788): decides what the reminder screen shows, then opens it.
+  void _openReminders() {
+    unawaited(
+      ref.read(medicineRemindersControllerProvider.notifier).openReminderConfiguration().then<void>((open) {
+        if (open && mounted) setState(() => _remindersOpen = true);
+      }, onError: (Object _) {}),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final hi = ref.watch(languageProvider) == 'hi';
@@ -112,28 +133,39 @@ class _AppShellState extends ConsumerState<AppShell> {
                   color: VdaColors.slate950,
                   border: Border.symmetric(vertical: BorderSide(color: VdaColors.slate800.withValues(alpha: 0.8))),
                 ),
-                child: Column(
+                child: Stack(
                   children: [
-                    if (!sessionPersisted) const _SessionNotSavedBanner(),
-                    if (statusNotice != null && statusNotice.isNotEmpty)
-                      _PrescriptionStatusBanner(
-                        notice: statusNotice,
-                        hi: hi,
-                        onDismiss: () => ref.read(prescriptionStatusControllerProvider.notifier).dismiss(),
-                      ),
-                    Expanded(
-                      child: IndexedStack(
-                        index: _active.index,
-                        children: [
-                          ChatScreen(user: widget.user),
-                          TabPlaceholder.medicines(hi: hi),
-                          TabPlaceholder.facilities(hi: hi),
-                          // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1470).
-                          if (_active == AppTab.profile) ProfileScreen(user: widget.user) else const SizedBox.shrink(),
-                        ],
-                      ),
+                    Column(
+                      children: [
+                        if (!sessionPersisted) const _SessionNotSavedBanner(),
+                        if (statusNotice != null && statusNotice.isNotEmpty)
+                          _PrescriptionStatusBanner(
+                            notice: statusNotice,
+                            hi: hi,
+                            onDismiss: () => ref.read(prescriptionStatusControllerProvider.notifier).dismiss(),
+                          ),
+                        Expanded(
+                          child: IndexedStack(
+                            index: _active.index,
+                            children: [
+                              ChatScreen(user: widget.user),
+                              MedicinesTab(onOpenReminders: _openReminders, onGoToChat: _goToChat),
+                              TabPlaceholder.facilities(hi: hi),
+                              // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1470).
+                              if (_active == AppTab.profile)
+                                ProfileScreen(user: widget.user)
+                              else
+                                const SizedBox.shrink(),
+                            ],
+                          ),
+                        ),
+                        _bottomBar(hi),
+                      ],
                     ),
-                    _bottomBar(hi),
+                    if (_remindersOpen)
+                      Positioned.fill(
+                        child: MedicineRemindersScreen(onClose: () => setState(() => _remindersOpen = false)),
+                      ),
                   ],
                 ),
               ),

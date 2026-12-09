@@ -3,15 +3,9 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/theme.dart';
 
 /// TEMPORARY development pages. NOT part of the parity copy.
-/// Each one is replaced by the real screen from the PWA as it is built (Chat and Profile are done).
+/// Each one is replaced by the real screen from the PWA as it is built (Chat, Medicines and Profile are done).
 class TabPlaceholder extends StatelessWidget {
   const TabPlaceholder._({required this.icon, required this.title, required this.note});
-
-  factory TabPlaceholder.medicines({required bool hi}) => TabPlaceholder._(
-    icon: LucideIcons.pill,
-    title: hi ? 'दवाइयां' : 'Medicines',
-    note: 'Medicines and reminders: coming after Chat (RemindersTab.tsx)',
-  );
 
   factory TabPlaceholder.facilities({required bool hi}) => TabPlaceholder._(
     icon: LucideIcons.building2,

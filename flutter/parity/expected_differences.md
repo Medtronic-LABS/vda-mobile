@@ -13,3 +13,4 @@ Known bugs are NOT differences: they are copied and listed in `known_issues.md`.
 | Hover colours | Language pills and tabs turn white on mouse hover | No hover effect | Phones have no mouse hover | pending |
 | Trace header | No trace header is sent | Every API call carries a W3C `traceparent` header with random IDs (`lib/core/network/trace_context.dart`) | Observability story AC1: one trace ID from the phone to the database. No patient data; the backend ignores it if tracing is off. | pending |
 | Dead code | Fake local AI engine, fake client-side safety gate, unused components | Not ported | Not reachable by patients; contains made-up data | pending |
+| Time picker (reminder window) | Browser `<input type=time>`; Android's picker has a Clear button | Flutter's time picker (`showTimePicker`), which has no Clear button, so known issue #9 cannot happen | No browser inputs in a native app | pending |

@@ -391,6 +391,18 @@ class MedicineReminderService {
     final scheduledToday = count(todayReminders);
     final todayOutcomes = _outcomesForDay(patient, activeIds, today);
     final takenToday = taken(todayReminders, todayOutcomes);
+    // NEW DESIGN (not in the PWA): the week strip. Read only, with the streak's own counting rules.
+    final week = active.isEmpty
+        ? const <DayAdherence>[]
+        : [
+            for (var offset = 6; offset >= 0; offset--)
+              () {
+                final day = previousDateKey(today, offset);
+                final eligible = eligibleForDay(day);
+                final outcomes = offset == 0 ? todayOutcomes : _outcomesForDay(patient, activeIds, day);
+                return DayAdherence(date: day, scheduled: count(eligible), taken: taken(eligible, outcomes));
+              }(),
+          ];
     var streak = 0;
     final notTakenToday = todayReminders.any(
       (reminder) => reminder.times.any((time) {
@@ -399,7 +411,7 @@ class MedicineReminderService {
       }),
     );
     if (notTakenToday) {
-      return MedicineReminderProgress(scheduledToday: scheduledToday, takenToday: takenToday);
+      return MedicineReminderProgress(scheduledToday: scheduledToday, takenToday: takenToday, week: week);
     }
     final firstOffset = scheduledToday > 0 && takenToday == scheduledToday ? 0 : 1;
     for (var offset = firstOffset; offset < 365; offset++) {
@@ -410,7 +422,12 @@ class MedicineReminderService {
       if (taken(eligible, outcomes) < count(eligible)) break;
       streak++;
     }
-    return MedicineReminderProgress(scheduledToday: scheduledToday, takenToday: takenToday, currentStreakDays: streak);
+    return MedicineReminderProgress(
+      scheduledToday: scheduledToday,
+      takenToday: takenToday,
+      currentStreakDays: streak,
+      week: week,
+    );
   }
 
   /// Only reminders of the active prescription and plan revision are shown (:659-691).

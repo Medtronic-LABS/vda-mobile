@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
@@ -11,6 +13,7 @@ import 'package:sehat_saathi/features/profile/presentation/profile_texts.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/edit_profile_overlay.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/language_selector_card.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/profile_summary_card.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 /// The Profile tab, copied from the PWA (vda-mobile/src/components/ProfileTab.tsx):
 /// header with "प्रोफ़ाइल बदलें", the patient card, the language card, "clear local data", and log out.
@@ -44,9 +47,11 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     );
     if (!confirmed || !mounted) return;
     ref.read(chimePlayerProvider).play('start');
-    // KNOWN ISSUE #6: despite the label, the PWA only disables the patient's medicine reminders
-    // (App.tsx:1261-1266, 1480-1482). PARITY TODO: disable them here once reminders are built;
-    // until then there are no reminders on the phone to disable.
+    // KNOWN ISSUE #6 (copied): despite the label, the PWA only switches the patient's medicine reminders off
+    // (App.tsx:1261-1266, 1480-1482). A failure shows nothing, as in the PWA.
+    unawaited(
+      ref.read(medicineRemindersControllerProvider.notifier).disableAll().then<void>((_) {}, onError: (Object _) {}),
+    );
   }
 
   /// ProfileTab.tsx:108-121. KNOWN ISSUE #38 (copied): English-only confirm text.
