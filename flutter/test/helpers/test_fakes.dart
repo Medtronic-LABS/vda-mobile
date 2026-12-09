@@ -18,6 +18,7 @@ import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
+import 'package:sehat_saathi/features/prescriptions/data/prescription_status_store.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
 /// Lets async work (microtasks and zero timers) finish in plain unit tests.
@@ -275,8 +276,11 @@ class FakePrescriptionApi extends PrescriptionApi {
   final List<({String sessionId, PrescriptionFile file})> uploads = [];
   PrescriptionRecord Function(PrescriptionFile file) onUpload = (_) =>
       const PrescriptionRecord(id: 'rec-1', extractionStatus: 'EXTRACTED', verificationStatus: 'PENDING_VERIFICATION');
-  CurrentPrescriptionState Function() onCurrent = () => const CurrentPrescriptionState();
+  FutureOr<CurrentPrescriptionState> Function() onCurrent = () => const CurrentPrescriptionState();
   int statusChecks = 0;
+
+  /// The session of each status check, in order.
+  final List<String> statusSessionIds = [];
 
   @override
   Future<PrescriptionRecord> upload(String sessionId, PrescriptionFile file) async {
@@ -287,9 +291,45 @@ class FakePrescriptionApi extends PrescriptionApi {
   @override
   Future<CurrentPrescriptionState> current(String sessionId) async {
     statusChecks++;
+    statusSessionIds.add(sessionId);
     return onCurrent();
   }
 }
+
+/// Keeps the prescription status and notice in memory instead of phone storage.
+class MemoryPrescriptionStatusStore extends PrescriptionStatusStore {
+  final Map<String, String> cursors = {};
+  final Map<String, String> notices = {};
+
+  @override
+  Future<String?> readCursor(String userId) async => cursors[userId];
+
+  @override
+  Future<void> saveCursor(String userId, String cursor) async => cursors[userId] = cursor;
+
+  @override
+  Future<String?> readNotice(String userId) async => notices[userId];
+
+  @override
+  Future<void> saveNotice(String userId, String notice) async => notices[userId] = notice;
+
+  @override
+  Future<void> removeNotice(String userId) async => notices.remove(userId);
+}
+
+/// A status reply whose newest submission has [status], for status-check tests.
+CurrentPrescriptionState statusReply(
+  String status, {
+  String id = 'rec-1',
+  String? updatedAt = '2026-12-09T10:00:00Z',
+}) => CurrentPrescriptionState(
+  latestSubmission: PrescriptionSubmission(
+    id: id,
+    extractionStatus: 'EXTRACTED',
+    verificationStatus: status,
+    updatedAt: updatedAt,
+  ),
+);
 
 /// A file chooser that returns [next] instead of opening a dialog.
 class FakePrescriptionFilePicker extends PrescriptionFilePicker {

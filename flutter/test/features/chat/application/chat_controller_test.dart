@@ -10,6 +10,7 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
 import '../../../helpers/test_fakes.dart';
@@ -31,6 +32,7 @@ void main() {
         sessionStoreProvider.overrideWithValue(store),
         chimePlayerProvider.overrideWithValue(chime),
         prescriptionApiProvider.overrideWithValue(prescriptions),
+        prescriptionStatusStoreProvider.overrideWithValue(MemoryPrescriptionStatusStore()),
         languageProvider.overrideWith(() => FixedLanguageController('en')),
       ],
     );
@@ -118,6 +120,51 @@ void main() {
     expect(container.read(chatControllerProvider).messages.last.text, 'fresh');
   });
 
+  test('a session recovery checks the prescription status for the new session (App.tsx:675)', () async {
+    api.onTurn = (turn) {
+      if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
+      return answerFor('fresh');
+    };
+    final container = makeContainer()..read(chatControllerProvider);
+    await settle();
+    await container.read(chatControllerProvider.notifier).sendMessage('BP?');
+    expect(prescriptions.statusSessionIds, ['session-2']);
+  });
+
+  test('KNOWN ISSUE #48 copied: a failed status check during recovery fails the question', () async {
+    api.onTurn = (turn) {
+      if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
+      return answerFor('fresh');
+    };
+    prescriptions.onCurrent = () => throw AppException('API Error 500');
+    final container = makeContainer()..read(chatControllerProvider);
+    await settle();
+    final controller = container.read(chatControllerProvider.notifier);
+    await controller.sendMessage('BP?');
+
+    var state = container.read(chatControllerProvider);
+    expect(state.messages.last.text, 'VDA service is unavailable. Please try again.');
+    expect(api.turns.map((t) => t.sessionId), ['session-1']); // never retried
+    expect(state.sessionId, 'session-2'); // but the new session is kept
+
+    prescriptions.onCurrent = () => const CurrentPrescriptionState();
+    await controller.sendMessage('again');
+    state = container.read(chatControllerProvider);
+    expect(api.turns.last.sessionId, 'session-2');
+    expect(state.messages.last.text, 'fresh');
+  });
+
+  test('a health-worker decision message is added with the PWA id and the banner text', () {
+    final container = makeContainer();
+    container.read(chatControllerProvider.notifier).addPrescriptionStatusMessage('rec-1:VERIFIED:t', 'Approved');
+    final message = container.read(chatControllerProvider).messages.last;
+    expect(message.id, 'prescription-status-rec-1:VERIFIED:t');
+    expect(message.text, 'Approved');
+    expect(message.textHi, 'Approved');
+    expect(message.agent, 'medication');
+    expect(message.audioAvailable, isTrue);
+  });
+
   test('a 401 signs the patient out without an error bubble', () async {
     api.onTurn = (_) => throw VdaApiError('unauthorized', 401, code: 'UNAUTHORIZED');
     final container = makeContainer()..read(chatControllerProvider);
@@ -202,6 +249,9 @@ void main() {
       expect(messages.last.agent, 'medication');
       expect(prescriptions.uploads.single.sessionId, 'session-1');
       expect(prescriptions.statusChecks, 1);
+      expect(prescriptions.statusSessionIds, ['session-1']);
+      // The upload's status check is the full one: the shared status state now has this submission.
+      expect(container.read(prescriptionStatusControllerProvider).latestSubmission?.id, 'rec-1');
       expect(chime.played, ['start']);
       expect(container.read(chatControllerProvider).isProcessing, isFalse);
     });

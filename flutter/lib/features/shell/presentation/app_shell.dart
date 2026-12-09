@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
@@ -6,7 +8,9 @@ import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
 import 'package:sehat_saathi/features/shell/presentation/tab_placeholder.dart';
 
@@ -31,6 +35,58 @@ class AppShell extends ConsumerStatefulWidget {
 class _AppShellState extends ConsumerState<AppShell> {
   AppTab _active = AppTab.vda;
 
+  // Prescription status checks (App.tsx:722-748): once per patient and session, every 60 s while the app is
+  // visible, and each time it becomes visible again. The PWA has no other trigger yet (push comes later).
+  static const _statusInterval = Duration(seconds: 60);
+  Timer? _statusTimer;
+  String? _checkedSessionKey;
+  late final AppLifecycleListener _lifecycle;
+
+  @override
+  void initState() {
+    super.initState();
+    _lifecycle = AppLifecycleListener(onShow: _checkPrescriptionStatus);
+    ref.listenManual(
+      chatControllerProvider.select((chat) => chat.sessionId),
+      (_, sessionId) => _onSessionChanged(sessionId),
+      fireImmediately: true,
+    );
+  }
+
+  @override
+  void dispose() {
+    _statusTimer?.cancel();
+    _lifecycle.dispose();
+    super.dispose();
+  }
+
+  void _onSessionChanged(String? sessionId) {
+    _statusTimer?.cancel();
+    _statusTimer = null;
+    if (sessionId == null) return;
+    final key = '${widget.user.id}:$sessionId';
+    if (_checkedSessionKey != key) {
+      _checkedSessionKey = key;
+      _checkPrescriptionStatus();
+    }
+    _statusTimer = Timer.periodic(_statusInterval, (_) {
+      if (_appVisible) _checkPrescriptionStatus();
+    });
+  }
+
+  /// Like the PWA's `document.visibilityState === 'visible'`: on screen, even with a dialog over it.
+  static bool get _appVisible {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return lifecycle == null || lifecycle == AppLifecycleState.resumed || lifecycle == AppLifecycleState.inactive;
+  }
+
+  /// A failed check is ignored; the next one tries again (App.tsx:742).
+  void _checkPrescriptionStatus() {
+    unawaited(
+      ref.read(prescriptionStatusControllerProvider.notifier).refresh().then<void>((_) {}, onError: (Object _) {}),
+    );
+  }
+
   void _select(AppTab tab) {
     ref.read(chimePlayerProvider).play('start'); // Every tab tap plays the start chime (App.tsx:1492).
     setState(() => _active = tab);
@@ -40,6 +96,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final hi = ref.watch(languageProvider) == 'hi';
     final sessionPersisted = ref.read(authServiceProvider).isSessionPersisted;
+    final statusNotice = ref.watch(prescriptionStatusControllerProvider.select((status) => status.notice));
     final insets = MediaQuery.paddingOf(context);
 
     return Scaffold(
@@ -58,8 +115,12 @@ class _AppShellState extends ConsumerState<AppShell> {
                 child: Column(
                   children: [
                     if (!sessionPersisted) const _SessionNotSavedBanner(),
-                    // PARITY TODO: the green prescription status banner (App.tsx:1359-1367)
-                    // arrives with the prescription feature.
+                    if (statusNotice != null && statusNotice.isNotEmpty)
+                      _PrescriptionStatusBanner(
+                        notice: statusNotice,
+                        hi: hi,
+                        onDismiss: () => ref.read(prescriptionStatusControllerProvider.notifier).dismiss(),
+                      ),
                     Expanded(
                       child: IndexedStack(
                         index: _active.index,
@@ -151,6 +212,52 @@ class _AppShellState extends ConsumerState<AppShell> {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The green banner after a health worker's decision, with the same text as the chat message (App.tsx:1359-1367).
+/// KNOWN ISSUE #47 (copied): always green, even for a rejection. The button follows the current language;
+/// the notice keeps the language it was created in.
+class _PrescriptionStatusBanner extends StatelessWidget {
+  const _PrescriptionStatusBanner({required this.notice, required this.hi, required this.onDismiss});
+
+  final String notice;
+  final bool hi;
+  final VoidCallback onDismiss;
+
+  static const _style = TextStyle(fontSize: 14, height: 20 / 14, color: Colors.white); // text-sm text-white
+
+  @override
+  Widget build(BuildContext context) {
+    // role="status": screen readers announce it when it appears.
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      child: Container(
+        key: const Key('prescription-status-banner'),
+        width: double.infinity,
+        color: VdaColors.emerald900,
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        child: Row(
+          children: [
+            Expanded(child: Text(notice, style: _style)),
+            const SizedBox(width: 8),
+            Semantics(
+              button: true,
+              child: GestureDetector(
+                key: const Key('prescription-status-dismiss'),
+                behavior: HitTestBehavior.opaque,
+                onTap: onDismiss,
+                child: Text(
+                  hi ? 'ठीक है' : 'Dismiss',
+                  style: _style.copyWith(decoration: TextDecoration.underline, decorationColor: Colors.white),
+                ),
+              ),
+            ),
+          ],
         ),
       ),
     );

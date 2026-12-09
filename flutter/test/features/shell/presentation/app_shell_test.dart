@@ -2,9 +2,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
+import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 
 import '../../../helpers/test_fakes.dart';
@@ -86,5 +90,130 @@ void main() {
     auth.persisted = false;
     await pumpShell(tester);
     expect(find.textContaining('सुरक्षित रूप से सेव नहीं हो पाया'), findsOneWidget);
+  });
+
+  group('prescription status checks and banner (App.tsx:722-748, 1359-1367)', () {
+    late FakePrescriptionApi prescriptions;
+    late MemoryPrescriptionStatusStore statusStore;
+    const approvedHi = 'कम्युनिटी हेल्थ ऑफिसर (CHO) ने आपकी पर्ची मंज़ूर कर दी है। दवाइयाँ देखें और रिमाइंडर सेट करें।';
+
+    setUp(() {
+      prescriptions = FakePrescriptionApi();
+      statusStore = MemoryPrescriptionStatusStore();
+    });
+
+    /// The shell for a signed-in patient whose chat session ('session-1') gets created.
+    Future<void> pumpSignedIn(WidgetTester tester, {String lang = 'hi'}) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chimePlayerProvider.overrideWithValue(chime),
+            authServiceProvider.overrideWithValue(auth),
+            authControllerProvider.overrideWith(() => SignedInAuthController(user)),
+            chatApiProvider.overrideWithValue(FakeChatApi()),
+            sessionStoreProvider.overrideWithValue(MemorySessionStore()),
+            prescriptionApiProvider.overrideWithValue(prescriptions),
+            prescriptionStatusStoreProvider.overrideWithValue(statusStore),
+            languageProvider.overrideWith(() => _FixedLanguage(lang)),
+          ],
+          child: MaterialApp(home: AppShell(user: user)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder banner() => find.byKey(const Key('prescription-status-banner'));
+
+    void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) {
+      for (final state in states) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    testWidgets('checks once when the chat session is ready, then every 60 s', (tester) async {
+      await pumpSignedIn(tester);
+      expect(prescriptions.statusSessionIds, ['session-1']);
+
+      await tester.pump(const Duration(seconds: 59));
+      expect(prescriptions.statusChecks, 1);
+      await tester.pump(const Duration(seconds: 1));
+      expect(prescriptions.statusChecks, 2);
+      await tester.pump(const Duration(seconds: 60));
+      expect(prescriptions.statusChecks, 3);
+    });
+
+    testWidgets('no 60 s checks in the background; one check when the app is shown again', (tester) async {
+      await pumpSignedIn(tester);
+      addTearDown(() => setLifecycle(tester, [AppLifecycleState.resumed]));
+      setLifecycle(tester, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+
+      await tester.pump(const Duration(seconds: 120));
+      expect(prescriptions.statusChecks, 1);
+
+      setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pump();
+      expect(prescriptions.statusChecks, 2);
+    });
+
+    testWidgets('a health-worker approval shows the green banner and the same chat message', (tester) async {
+      prescriptions.onCurrent = () => statusReply('VERIFIED');
+      await pumpSignedIn(tester);
+
+      expect(banner(), findsOneWidget);
+      expect(find.descendant(of: banner(), matching: find.text(approvedHi)), findsOneWidget);
+      expect(find.descendant(of: banner(), matching: find.text('ठीक है')), findsOneWidget);
+      final color = (tester.widget<Container>(banner()).color);
+      expect(color, VdaColors.emerald900);
+      expect(find.text(approvedHi), findsNWidgets(2)); // banner + chat message
+    });
+
+    testWidgets('"ठीक है" hides the banner; the chat message stays', (tester) async {
+      prescriptions.onCurrent = () => statusReply('VERIFIED');
+      await pumpSignedIn(tester);
+
+      await tester.tap(find.byKey(const Key('prescription-status-dismiss')));
+      await tester.pumpAndSettle();
+      expect(banner(), findsNothing);
+      expect(statusStore.notices, isEmpty);
+      expect(find.text(approvedHi), findsOneWidget); // the chat message
+
+      await tester.pump(const Duration(seconds: 60)); // the next check does not bring it back
+      expect(banner(), findsNothing);
+    });
+
+    testWidgets('English app: English notice and "Dismiss"', (tester) async {
+      prescriptions.onCurrent = () => statusReply('REJECTED');
+      await pumpSignedIn(tester, lang: 'en');
+      expect(
+        find.descendant(
+          of: banner(),
+          matching: find.text('Your prescription was not approved. Check the Medicines tab.'),
+        ),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: banner(), matching: find.text('Dismiss')), findsOneWidget);
+    });
+
+    testWidgets('no banner while the prescription is still pending', (tester) async {
+      prescriptions.onCurrent = () => statusReply('PENDING_VERIFICATION');
+      await pumpSignedIn(tester);
+      expect(banner(), findsNothing);
+    });
+
+    testWidgets('a failed check shows nothing and the next one still runs', (tester) async {
+      var calls = 0;
+      prescriptions.onCurrent = () {
+        calls++;
+        if (calls == 1) throw Exception('offline');
+        return statusReply('VERIFIED');
+      };
+      await pumpSignedIn(tester);
+      expect(banner(), findsNothing);
+      await tester.pump(const Duration(seconds: 60));
+      expect(banner(), findsOneWidget);
+    });
   });
 }

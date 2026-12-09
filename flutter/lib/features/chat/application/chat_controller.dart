@@ -9,6 +9,7 @@ import 'package:sehat_saathi/features/chat/data/session_store.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_chat_texts.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:uuid/uuid.dart';
 
@@ -293,11 +294,11 @@ class ChatController extends Notifier<ChatState> {
         upload = await prescriptions.upload(sessionId, file);
         if (generation != _generation) return;
         try {
-          uploadState = await prescriptions.current(sessionId);
+          // The full status check, so it also updates the decision banner (App.tsx:1011).
+          uploadState = await ref.read(prescriptionStatusControllerProvider.notifier).refresh(sessionId: sessionId);
         } catch (_) {
           // A failed status check is ignored; the upload message below still shows (App.tsx:1010-1014).
         }
-        // PARITY TODO (step D): this check also updates the decision banner, like refreshVerifiedPrescription.
         if (generation != _generation) return;
       } catch (error) {
         if (generation != _generation) return;
@@ -324,6 +325,22 @@ class ChatController extends Notifier<ChatState> {
         : uploadOutcomeContent(upload, uploadState);
     _appendSaathiMessage(content.text, sections: content.sections);
     state = state.copyWith(isProcessing: false);
+  }
+
+  /// The chat message when a health worker decides on a prescription, with the banner's text (App.tsx:528-537).
+  /// [cursor] is `<id>:<status>:<updatedAt>`, so the message id is the PWA's `prescription-status-<cursor>`.
+  /// PARITY TODO (voice): it is read aloud automatically when auto-voice is on.
+  void addPrescriptionStatusMessage(String cursor, String notice) {
+    final message = ChatMessage(
+      id: 'prescription-status-$cursor',
+      sender: 'vda',
+      agent: 'medication',
+      text: notice,
+      textHi: notice,
+      timestamp: chatTimestamp(DateTime.now()),
+      audioAvailable: true,
+    );
+    state = state.copyWith(messages: [...state.messages, message]);
   }
 
   int _localMessageSequence = 0;
@@ -392,7 +409,10 @@ class ChatController extends Notifier<ChatState> {
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');
       state = state.copyWith(sessionId: () => replacement);
       _sessionInit = Future.value(replacement);
-      // PARITY TODO: refresh the verified prescription for the new session (App.tsx:675).
+      // Check the prescription status for the new session (App.tsx:675).
+      // KNOWN ISSUE #48 (copied): if this check fails, the whole recovery fails, so the question gets an error
+      // bubble although the new session works (the next question uses it).
+      await ref.read(prescriptionStatusControllerProvider.notifier).refresh(sessionId: replacement);
       return replacement;
     }
 
