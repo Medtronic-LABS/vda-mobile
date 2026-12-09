@@ -26,6 +26,7 @@ class AuthService {
     required this._storage,
     PatientCache? patientCache,
     Random? random,
+    this._suspendReminderAlarms,
   }) : _patientCache = patientCache ?? const PatientCache(),
        _random = random ?? Random.secure() {
     _client.setRefreshHandler(renewSession);
@@ -36,6 +37,9 @@ class AuthService {
   final TokenStorage _storage;
   final PatientCache _patientCache;
   final Random _random;
+
+  /// Cancels a patient's waiting medicine alarms (`medicineReminderService.suspendNotifications`).
+  final Future<void> Function(String patientId)? _suspendReminderAlarms;
 
   UserProfile? _currentUser;
   String? _token;
@@ -138,8 +142,9 @@ class AuthService {
     final epoch = ++_authEpoch;
     final userId = _currentUser?.id;
     final refreshToken = _refreshToken;
-    // PARITY TODO (when those features are built): cancel this patient's medicine notifications and
-    // unregister push before revoking (auth.service.ts:134-135).
+    // This patient's alarms stop before the session is revoked (auth.service.ts:134). As in the PWA, a failure
+    // here stops the sign-out. PARITY TODO (push): unregister push here (:135).
+    if (userId != null) await _suspendReminderAlarms?.call(userId);
     if (refreshToken != null) {
       try {
         await _api.revokeRefreshSession(refreshToken);
@@ -155,6 +160,8 @@ class AuthService {
   }
 
   /// Forgets the login without calling the server (used when a refresh is rejected).
+  /// KNOWN ISSUE #55 (copied): the patient's medicine alarms are not cancelled, and as no patient is signed in
+  /// afterwards, the next sign-in on this phone does not cancel them either.
   Future<void> invalidateAuthentication() async {
     final epoch = ++_authEpoch;
     await _clearAuthentication(epoch);
@@ -168,8 +175,8 @@ class AuthService {
     final previousUserId = _currentUser?.id;
     final previousRefreshToken = _refreshToken;
     if (previousUserId != null && previousUserId != user.id) {
-      // PARITY TODO: suspend the previous patient's notifications and unregister push once those
-      // features exist (auth.service.ts:164-165).
+      // The previous patient's alarms stop (auth.service.ts:164). PARITY TODO (push): unregister push (:165).
+      await _suspendReminderAlarms?.call(previousUserId);
       await _patientCache.clear(previousUserId);
       if (previousRefreshToken != null) {
         try {

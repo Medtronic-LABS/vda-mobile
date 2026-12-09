@@ -6,10 +6,13 @@ plugins {
 
 android {
     namespace = "in.gov.abdm.sehat_saathi"
-    compileSdk = flutter.compileSdkVersion
+    // The reminder alarm package (flutter_local_notifications 23) needs SDK 37 to build against.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
+        // Needed by the reminder alarm package for scheduled notifications on older Android versions.
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -46,4 +49,8 @@ kotlin {
 
 flutter {
     source = "../.."
+}
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
 }

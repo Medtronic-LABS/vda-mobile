@@ -258,4 +258,35 @@ void main() {
       expect(setup.storage.saved, isNull);
     },
   );
+
+  group('medicine alarms when the patient changes (auth.service.ts:134, :164)', () {
+    test("logout stops this patient's alarms before the session is revoked", () async {
+      final setup = TestAuthSetup((_) => jsonReply(200, authJson()));
+      await setup.service.login('9876543210', '1234');
+      await setup.service.logout();
+      expect(setup.suspendedAlarms, [('user-1', 1)], reason: 'after the login call, before the revoke call');
+      expect(setup.adapter.requests, hasLength(2));
+    });
+
+    test("a different patient signing in stops the previous patient's alarms; the same patient does not", () async {
+      var userId = 'user-1';
+      final setup = TestAuthSetup((_) => jsonReply(200, authJson(userId: userId)));
+      await setup.service.login('9876543210', '1234');
+      await setup.service.login('9876543210', '1234');
+      expect(setup.suspendedAlarms, isEmpty);
+      userId = 'user-2';
+      await setup.service.login('9123456789', '1234');
+      expect(setup.suspendedAlarms.map((call) => call.$1), ['user-1']);
+    });
+
+    test('KNOWN ISSUE #55: after the server signs the patient out, their alarms are never stopped', () async {
+      var userId = 'user-1';
+      final setup = TestAuthSetup((_) => jsonReply(200, authJson(userId: userId)));
+      await setup.service.login('9876543210', '1234');
+      await setup.service.invalidateAuthentication();
+      userId = 'user-2';
+      await setup.service.login('9123456789', '1234');
+      expect(setup.suspendedAlarms, isEmpty, reason: "user-1's alarms keep ringing for user-2");
+    });
+  });
 }

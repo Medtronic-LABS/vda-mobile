@@ -1,3 +1,10 @@
+/// The two buttons on every reminder alarm (medicine-reminder.service.ts:8-10, :765-770). Hindi only, as in the PWA.
+const reminderActionTypeId = 'VDA_MEDICINE_REMINDER_ACTIONS';
+const reminderActionTaken = 'TAKEN';
+const reminderActionSnooze = 'SNOOZE';
+const reminderActionTakenTitle = 'ले ली';
+const reminderActionSnoozeTitle = 'बाद में याद दिलाएँ';
+
 /// One medicine reminder alarm (medicine-reminder.service.ts:813-825, :1014-1020).
 class ReminderAlarm {
   const ReminderAlarm({
@@ -37,6 +44,22 @@ class PendingReminderAlarm {
   final String? patientId;
 }
 
+/// A tap on a reminder alarm (the PWA's `localNotificationActionPerformed`, :773-785), with the alarm's `extra`.
+class ReminderAlarmResponse {
+  const ReminderAlarmResponse({
+    required this.actionId,
+    required this.patientId,
+    required this.reminderId,
+    required this.scheduledTime,
+  });
+
+  /// [reminderActionTaken], [reminderActionSnooze], or null for a tap on the alarm itself.
+  final String? actionId;
+  final String patientId;
+  final String reminderId;
+  final String scheduledTime;
+}
+
 /// The phone's notification system, as the reminder service needs it. Everything is inexact: the PWA never
 /// uses exact alarms (checklist 8.8).
 abstract class ReminderNotifications {
@@ -54,9 +77,13 @@ abstract class ReminderNotifications {
   Future<void> schedule(List<ReminderAlarm> alarms);
 
   Future<List<PendingReminderAlarm>> pending();
+
+  /// Prepares the reminder channel and the alarm buttons, then reports each tap on an alarm, including the tap
+  /// that opened the app (:761-786). Returns a function that stops the reports.
+  Future<void Function()> listen(void Function(ReminderAlarmResponse response) onResponse);
 }
 
-/// Used until the phone alarms are built (step 5): behaves like the PWA's web build.
+/// Where the phone cannot show alarms (the web preview, and tests): behaves like the PWA's web build.
 class UnsupportedReminderNotifications implements ReminderNotifications {
   const UnsupportedReminderNotifications();
 
@@ -77,4 +104,7 @@ class UnsupportedReminderNotifications implements ReminderNotifications {
 
   @override
   Future<List<PendingReminderAlarm>> pending() async => const [];
+
+  @override
+  Future<void Function()> listen(void Function(ReminderAlarmResponse response) onResponse) async => () {};
 }

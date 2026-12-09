@@ -14,8 +14,8 @@ import 'package:sehat_saathi/features/reminders/domain/reminder_models.dart';
 import 'package:sehat_saathi/features/reminders/domain/reminder_rules.dart';
 import 'package:uuid/uuid.dart';
 
-/// The phone's notification system. Replaced by the real alarms in the phone-alarm step; until then reminders are
-/// saved but nothing rings, like the PWA's web build.
+/// The phone's notification system. `main.dart` puts the real alarms in on Android (`PhoneReminderNotifications`);
+/// elsewhere, and in tests, reminders are saved but nothing rings, like the PWA's web build.
 final reminderNotificationsProvider = Provider<ReminderNotifications>(
   (ref) => const UnsupportedReminderNotifications(),
 );
@@ -89,7 +89,11 @@ class MedicineRemindersController extends Notifier<MedicineRemindersState> {
     _syncedKey = null;
     _failedKey = null;
     _activeVerifiedDraft = null;
-    ref.onDispose(() => _generation++);
+    ref.onDispose(() {
+      _generation++;
+      _stopAlarmTaps?.call();
+      _stopAlarmTaps = null;
+    });
     if (userId != null) {
       final generation = _generation;
       // The saved reminders show as soon as the patient is signed in (App.tsx:260, 267).
@@ -98,11 +102,42 @@ class MedicineRemindersController extends Notifier<MedicineRemindersState> {
           if (generation == _generation) state = state.copyWith(snapshot: snapshot);
         }, onError: (Object _) {}),
       );
+      unawaited(_startAlarms(userId, generation));
     }
     return const MedicineRemindersState();
   }
 
   String _newDraftId() => const Uuid().v4();
+
+  /// Stops listening for taps on this patient's alarms.
+  void Function()? _stopAlarmTaps;
+
+  /// After sign-in and on app start (App.tsx:279-296): listen for taps on the alarms, then schedule all alarms
+  /// again if any is missing (after a reboot, a reinstall or a sign-out). A tap refreshes the screen when the alarm
+  /// is this patient's. If the phone's notifications cannot be set up, the permission shows as `unknown`.
+  Future<void> _startAlarms(String userId, int generation) async {
+    try {
+      final stop = await _service.initialize((patientId) {
+        if (generation != _generation || patientId != userId) return;
+        unawaited(
+          _service.snapshot(patientId).then<void>((snapshot) {
+            if (generation == _generation) state = state.copyWith(snapshot: snapshot);
+          }, onError: (Object _) {}),
+        );
+      });
+      if (generation != _generation) {
+        stop();
+        return;
+      }
+      _stopAlarmTaps = stop;
+      final snapshot = await _service.reconcileNotifications(userId);
+      if (generation == _generation) state = state.copyWith(snapshot: snapshot);
+    } catch (_) {
+      if (generation == _generation) {
+        state = state.copyWith(snapshot: state.snapshot.withNotificationPermission('unknown'));
+      }
+    }
+  }
 
   /// The reminder part of each prescription status check (App.tsx:547-575). A verified active plan is saved on the
   /// phone (once per plan version) and sent to the chat backend; the newest prescription becomes the draft the

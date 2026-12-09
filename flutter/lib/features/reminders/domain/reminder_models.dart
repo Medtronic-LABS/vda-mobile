@@ -478,6 +478,16 @@ class MedicineReminderSnapshot {
   /// Today's outcome per `<reminderId>:<HH:MM>`.
   final Map<String, AdherenceAction> todayOutcomeByKey;
   final LocalPrescription? activePrescription;
+
+  MedicineReminderSnapshot withNotificationPermission(NotificationPermissionState permission) =>
+      MedicineReminderSnapshot(
+        reminders: reminders,
+        progress: progress,
+        notificationPermission: permission,
+        todayTakenKeys: todayTakenKeys,
+        todayOutcomeByKey: todayOutcomeByKey,
+        activePrescription: activePrescription,
+      );
 }
 
 /// A reminder rule was broken: `VERIFIED_PRESCRIPTION_REQUIRED` or `ACTIVE_VERIFIED_REMINDER_REQUIRED`.

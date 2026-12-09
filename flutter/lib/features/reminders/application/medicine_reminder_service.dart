@@ -821,6 +821,26 @@ class MedicineReminderService {
   /// The "बाद में याद दिलाएँ" (remind me later) button on an alarm (:782).
   Future<void> snoozeFromAlarm(String patientId, String reminderId, String time) =>
       _serial(() => _snooze(patientId, reminderId, time));
+
+  /// Listens for taps on reminder alarms (`initialize`, :761-786). "ले ली" saves Taken (a failure is ignored and
+  /// nothing else happens); "बाद में याद दिलाएँ" snoozes. Then, and after a tap on the alarm itself, [onAction] gets
+  /// the alarm's patient so the screen can refresh. Where the phone cannot show alarms, nothing listens.
+  Future<void Function()> initialize(void Function(String patientId) onAction) async {
+    if (!_notifications.supported) return () {};
+    return _notifications.listen((response) async {
+      final patientId = response.patientId;
+      final reminderId = response.reminderId;
+      final time = response.scheduledTime;
+      if (patientId.isEmpty || reminderId.isEmpty || time.isEmpty) return;
+      try {
+        if (response.actionId == reminderActionTaken) await recordTakenFromAlarm(patientId, reminderId, time);
+        if (response.actionId == reminderActionSnooze) await snoozeFromAlarm(patientId, reminderId, time);
+      } catch (_) {
+        return;
+      }
+      onAction(patientId);
+    });
+  }
 }
 
 /// JavaScript truthiness for stored JSON values.

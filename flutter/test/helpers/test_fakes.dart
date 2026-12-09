@@ -262,8 +262,16 @@ class FakeAuthService extends AuthService {
 class TestAuthSetup {
   TestAuthSetup(ResponseBody Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
     client = ApiClient('http://test', dio: Dio()..httpClientAdapter = adapter);
-    service = AuthService(api: AuthApi(client), client: client, storage: storage);
+    service = AuthService(
+      api: AuthApi(client),
+      client: client,
+      storage: storage,
+      suspendReminderAlarms: (patientId) async => suspendedAlarms.add((patientId, adapter.requests.length)),
+    );
   }
+
+  /// Each patient whose medicine alarms were stopped, with the number of server calls made before that.
+  final List<(String, int)> suspendedAlarms = [];
 
   final FakeHttpAdapter adapter;
   final MemoryTokenStorage storage = MemoryTokenStorage();
@@ -379,6 +387,34 @@ class FakeReminderNotifications implements ReminderNotifications {
   Future<List<PendingReminderAlarm>> pending() async => [
     for (final alarm in scheduled.values) PendingReminderAlarm(id: alarm.id, patientId: alarm.patientId),
   ];
+
+  /// Who is listening for alarm taps, and how many times listening started.
+  final List<void Function(ReminderAlarmResponse response)> listeners = [];
+  int listenCalls = 0;
+
+  /// Set to make [listen] fail, as when the phone's notification system cannot be set up.
+  Object? listenError;
+
+  @override
+  Future<void Function()> listen(void Function(ReminderAlarmResponse response) onResponse) async {
+    listenCalls++;
+    if (listenError != null) throw listenError!;
+    listeners.add(onResponse);
+    return () => listeners.remove(onResponse);
+  }
+
+  /// The patient taps an alarm ([actionId] null) or one of its buttons.
+  void tap(String? actionId, {required String patientId, required String reminderId, required String time}) {
+    final response = ReminderAlarmResponse(
+      actionId: actionId,
+      patientId: patientId,
+      reminderId: reminderId,
+      scheduledTime: time,
+    );
+    for (final listener in [...listeners]) {
+      listener(response);
+    }
+  }
 }
 
 /// A verified medicine as the backend sends it in a verified plan.

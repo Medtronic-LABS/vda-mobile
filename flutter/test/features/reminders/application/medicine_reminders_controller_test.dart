@@ -10,6 +10,7 @@ import 'package:sehat_saathi/features/prescriptions/application/prescription_pro
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -217,6 +218,63 @@ void main() {
     final c = await ready();
     expect(reminders(c).snapshot.reminders, isEmpty);
     expect(reminders(c).snapshot.activePrescription, isNull);
-    expect(reminders(c).snapshot.notificationPermission, 'unknown');
+    expect(reminders(c).snapshot.notificationPermission, 'granted', reason: "signing in checks the phone's permission");
+  });
+
+  group('alarms after sign-in, restart and reboot (App.tsx:279-296)', () {
+    Future<(ProviderContainer, String)> withReminders() async {
+      prescriptions.onCurrent = () => CurrentPrescriptionState(activePlan: verifiedPlan());
+      final c = await ready();
+      await check(c);
+      final draft = controller(c).activeVerifiedDraft!;
+      await controller(c).confirmDraft(
+        draft.copyWith(
+          medicines: [
+            for (final medicine in draft.medicines) medicine.copyWith(enabled: true, confirmed: true, times: ['08:00']),
+          ],
+        ),
+      );
+      await settle();
+      final amlodipine = reminders(c).snapshot.reminders.firstWhere((r) => r.medicineName == 'Amlodipine').id;
+      return (c, amlodipine);
+    }
+
+    test('signing in listens for alarm taps and puts back every missing alarm', () async {
+      final (first, _) = await withReminders();
+      expect(alarms.scheduled, hasLength(2));
+      first.dispose();
+      expect(alarms.listeners, isEmpty, reason: 'the old listener stops with the account');
+
+      alarms.scheduled.clear(); // the phone lost its alarms (a reinstall, or a sign-out)
+      await ready();
+      expect(alarms.listeners, hasLength(1));
+      expect(alarms.scheduled.values.map((alarm) => alarm.body), [
+        'Amlodipine लेने का समय हो गया है।',
+        'Metformin लेने का समय हो गया है।',
+      ]);
+    });
+
+    test('"ले ली" on an alarm saves Taken and the Medicines tab shows it at once', () async {
+      final (c, amlodipine) = await withReminders();
+      alarms.tap(reminderActionTaken, patientId: user.id, reminderId: amlodipine, time: '08:00');
+      await settle();
+      expect(reminders(c).snapshot.todayOutcomeByKey['$amlodipine:08:00'], 'TAKEN');
+      expect(reminders(c).snapshot.progress.takenToday, 1);
+    });
+
+    test("another patient's alarm is saved for that patient but does not change this screen", () async {
+      final (c, amlodipine) = await withReminders();
+      final before = reminders(c).snapshot;
+      alarms.tap(null, patientId: 'someone-else', reminderId: amlodipine, time: '08:00');
+      await settle();
+      expect(reminders(c).snapshot, same(before));
+    });
+
+    test('if the phone cannot set up alarms, the permission shows as unknown', () async {
+      alarms.listenError = Exception('no notifications');
+      final c = await ready();
+      expect(alarms.listenCalls, 1);
+      expect(reminders(c).snapshot.notificationPermission, 'unknown');
+    });
   });
 }

@@ -524,4 +524,76 @@ void main() {
       },
     );
   });
+
+  group('taps on an alarm (initialize, :761-786)', () {
+    Future<(MedicineReminderService, List<String>, String)> listening() async {
+      final reminders = service();
+      final snapshot = await saveAndConfirm(reminders, verifiedDraft());
+      final refreshed = <String>[];
+      await reminders.initialize(refreshed.add);
+      final amlodipine = snapshot.reminders.firstWhere((r) => r.medicineName == 'Amlodipine').id;
+      return (reminders, refreshed, amlodipine);
+    }
+
+    test('"ले ली" saves Taken for that dose, then refreshes that patient', () async {
+      final (reminders, refreshed, amlodipine) = await listening();
+      alarms.tap(reminderActionTaken, patientId: patient, reminderId: amlodipine, time: '08:00');
+      await pumpEventQueue();
+      expect((await reminders.snapshot(patient)).todayOutcomeByKey['$amlodipine:08:00'], 'TAKEN');
+      expect(refreshed, [patient]);
+    });
+
+    test('"बाद में याद दिलाएँ" reminds once more in 15 minutes; the dose stays open', () async {
+      final (reminders, refreshed, amlodipine) = await listening();
+      alarms.tap(reminderActionSnooze, patientId: patient, reminderId: amlodipine, time: '08:00');
+      await pumpEventQueue();
+      final snooze = alarms.scheduleCalls.last.single;
+      expect(snooze.at, now.add(const Duration(minutes: 15)));
+      expect(snooze.body, 'Amlodipine लेने की याद दिला रहे हैं।');
+      expect(snooze.scheduledTime, '08:00');
+      expect((await reminders.snapshot(patient)).todayOutcomeByKey, isEmpty);
+      expect(refreshed, [patient]);
+    });
+
+    test('a tap on the alarm itself only refreshes', () async {
+      final (reminders, refreshed, amlodipine) = await listening();
+      final writes = storage.writes;
+      alarms.tap(null, patientId: patient, reminderId: amlodipine, time: '08:00');
+      await pumpEventQueue();
+      expect(storage.writes, writes);
+      expect(refreshed, [patient]);
+    });
+
+    test('"ले ली" on a reminder that is off fails silently: nothing saved, no refresh', () async {
+      final (reminders, refreshed, amlodipine) = await listening();
+      await reminders.updateReminder(patient, amlodipine, times: ['08:00'], active: false);
+      alarms.tap(reminderActionTaken, patientId: patient, reminderId: amlodipine, time: '08:00');
+      await pumpEventQueue();
+      expect((await reminders.snapshot(patient)).todayOutcomeByKey, isEmpty);
+      expect(refreshed, isEmpty);
+    });
+
+    test('an alarm without its patient, reminder or time is ignored', () async {
+      final (_, refreshed, amlodipine) = await listening();
+      alarms.tap(reminderActionTaken, patientId: '', reminderId: amlodipine, time: '08:00');
+      alarms.tap(reminderActionTaken, patientId: patient, reminderId: '', time: '08:00');
+      alarms.tap(null, patientId: patient, reminderId: amlodipine, time: '');
+      await pumpEventQueue();
+      expect(refreshed, isEmpty);
+    });
+
+    test('where the phone cannot show alarms, nothing listens', () async {
+      final web = FakeReminderNotifications(supported: false);
+      final stop = await service(notifications: web).initialize((_) {});
+      expect(web.listenCalls, 0);
+      stop();
+    });
+
+    test('the returned function stops listening', () async {
+      final stop = await service().initialize((_) {});
+      expect(alarms.listeners, hasLength(1));
+      stop();
+      expect(alarms.listeners, isEmpty);
+    });
+  });
 }

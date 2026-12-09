@@ -1,8 +1,16 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Same app permissions as the PWA (vda-mobile AndroidManifest.xml:42-49). Microphone and notification
-         permissions are added with the voice and reminder features. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Same app permissions as the PWA (vda-mobile AndroidManifest.xml:42-49). Microphone permissions are added
+         with the voice feature. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Medicine reminder alarms, as the PWA's notification plugin declares them
+         (@capacitor/local-notifications AndroidManifest.xml:26-29). POST_NOTIFICATIONS comes from the
+         flutter_local_notifications package, with VIBRATE. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <!-- Medicine alerts use inexact alarms, including while idle (PWA AndroidManifest.xml:46-47). -->
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" tools:node="remove"/>
 
     <!-- Backups off and every file excluded, as in the PWA (vda-mobile AndroidManifest.xml:5-7). -->
     <application
@@ -34,6 +42,18 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <!-- Reminder alarms: show them at their time, put them back after a reboot or an app update, and handle
+             the "ले ली" / "बाद में याद दिलाएँ" buttons (flutter_local_notifications README, Android setup). -->
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationReceiver"/>
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ScheduledNotificationBootReceiver">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED"/>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
+                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
+                <action android:name="com.htc.intent.action.QUICKBOOT_POWERON"/>
+            </intent-filter>
+        </receiver>
+        <receiver android:exported="false" android:name="com.dexterous.flutterlocalnotifications.ActionBroadcastReceiver"/>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

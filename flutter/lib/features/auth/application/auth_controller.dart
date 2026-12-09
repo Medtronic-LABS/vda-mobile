@@ -5,12 +5,18 @@ import 'package:sehat_saathi/features/auth/application/auth_service.dart';
 import 'package:sehat_saathi/features/auth/data/auth_api.dart';
 import 'package:sehat_saathi/features/auth/data/token_storage.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 final apiClientProvider = Provider<ApiClient>((ref) => ApiClient(AppConfig.apiBaseUrl));
 final tokenStorageProvider = Provider<TokenStorage>((ref) => TokenStorage());
 final authServiceProvider = Provider<AuthService>((ref) {
   final client = ref.watch(apiClientProvider);
-  return AuthService(api: AuthApi(client), client: client, storage: ref.watch(tokenStorageProvider));
+  return AuthService(
+    api: AuthApi(client),
+    client: client,
+    storage: ref.watch(tokenStorageProvider),
+    suspendReminderAlarms: (patientId) => ref.read(medicineReminderServiceProvider).suspendNotifications(patientId),
+  );
 });
 
 /// Which screen the app shows before the main app (PWA App.tsx:1303-1348).
