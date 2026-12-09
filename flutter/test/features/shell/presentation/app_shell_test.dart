@@ -9,6 +9,7 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 
 import '../../../helpers/test_fakes.dart';
@@ -117,6 +118,7 @@ void main() {
             sessionStoreProvider.overrideWithValue(MemorySessionStore()),
             prescriptionApiProvider.overrideWithValue(prescriptions),
             prescriptionStatusStoreProvider.overrideWithValue(statusStore),
+            reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
             languageProvider.overrideWith(() => _FixedLanguage(lang)),
           ],
           child: MaterialApp(home: AppShell(user: user)),

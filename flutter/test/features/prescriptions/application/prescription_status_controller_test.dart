@@ -11,6 +11,7 @@ import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -34,6 +35,7 @@ void main() {
         chimePlayerProvider.overrideWithValue(RecordingChimePlayer()),
         prescriptionApiProvider.overrideWithValue(prescriptions),
         prescriptionStatusStoreProvider.overrideWithValue(store),
+        reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
         languageProvider.overrideWith(() => FixedLanguageController(lang)),
       ],
     );

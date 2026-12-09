@@ -49,4 +49,29 @@ class PrescriptionApi {
     final data = json is Map && json.containsKey('data') ? json['data'] : json;
     return CurrentPrescriptionState.fromJson(data as Map<String, dynamic>);
   }
+
+  /// Tells the chat backend which verified plan the patient follows and their confirmed reminder times
+  /// (`refreshPrescriptionSessionContext`, api.ts:627-653). [recordId] is the database record id from the status
+  /// reply, not the public `prescriptionId`. Does nothing when no backend is configured, like the PWA.
+  Future<void> refreshContext(
+    String sessionId,
+    String recordId,
+    int planRevision,
+    List<({String medicineName, List<String> times})> reminders,
+  ) async {
+    if (!_client.isConfigured) return;
+    final response = await _client.send(
+      'POST',
+      '${_client.baseUrl}/api/v1/sessions/${Uri.encodeComponent(sessionId)}/prescription-context',
+      headers: _client.jsonHeaders(),
+      body: {
+        'prescription_id': recordId,
+        'plan_revision': planRevision,
+        'reminders': [
+          for (final reminder in reminders) {'medicine_name': reminder.medicineName, 'reminder_times': reminder.times},
+        ],
+      },
+    );
+    if (!response.ok) throw AppException('Prescription context API error ${response.status}');
+  }
 }

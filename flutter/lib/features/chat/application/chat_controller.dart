@@ -11,6 +11,8 @@ import 'package:sehat_saathi/features/prescriptions/application/prescription_cha
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/reminders/domain/reminder_models.dart';
 import 'package:uuid/uuid.dart';
 
 final chatApiProvider = Provider<ChatApi>((ref) => ChatApi(ref.watch(apiClientProvider)));
@@ -285,14 +287,19 @@ class ChatController extends Notifier<ChatState> {
     final sessionId = session.sessionId;
 
     final prescriptions = ref.read(prescriptionApiProvider);
+    final reminders = ref.read(medicineRemindersControllerProvider.notifier);
     PrescriptionRecord? upload;
+    PrescriptionReminderDraft? uploadDraft;
     CurrentPrescriptionState? uploadState;
     if (sessionId != null) {
       try {
-        // PARITY TODO (reminders): mark the local reminder record as PROCESSING (App.tsx:998-1001).
+        // A PROCESSING record on the phone while the upload runs (App.tsx:998-1001).
+        await reminders.beginUpload(user.id);
+        if (generation != _generation) return;
         _appendSaathiMessage(prescriptionReadingText);
         upload = await prescriptions.upload(sessionId, file);
         if (generation != _generation) return;
+        uploadDraft = reminders.draftForUpload(user.id, upload);
         try {
           // The full status check, so it also updates the decision banner (App.tsx:1011).
           uploadState = await ref.read(prescriptionStatusControllerProvider.notifier).refresh(sessionId: sessionId);
@@ -301,8 +308,13 @@ class ChatController extends Notifier<ChatState> {
         }
         if (generation != _generation) return;
       } catch (error) {
+        try {
+          // The PROCESSING record becomes EXTRACTION_FAILED (App.tsx:1017-1020).
+          await reminders.uploadFailed(user.id);
+        } catch (_) {
+          // Not in the PWA: there a failure here leaves the chat waiting forever; here the error still shows.
+        }
         if (generation != _generation) return;
-        // PARITY TODO (reminders): mark the local record EXTRACTION_FAILED (App.tsx:1017-1020).
         final texts = uploadErrorTexts(error);
         final failedAt = DateTime.now();
         final errorMessage = ChatMessage(
@@ -317,13 +329,25 @@ class ChatController extends Notifier<ChatState> {
       }
     }
 
-    final content = upload == null
-        ? (
-            text: 'पर्ची से दवा की जानकारी की पुष्टि नहीं हो सकी। कृपया साफ़ फोटो या PDF फिर से अपलोड करें।',
-            sections: const <ChatSection>[],
-          )
-        : uploadOutcomeContent(upload, uploadState);
-    _appendSaathiMessage(content.text, sections: content.sections);
+    if (upload == null || uploadDraft == null) {
+      _appendSaathiMessage('पर्ची से दवा की जानकारी की पुष्टि नहीं हो सकी। कृपया साफ़ फोटो या PDF फिर से अपलोड करें।');
+    } else {
+      try {
+        // Save the prescription on the phone, then explain the result (App.tsx:1039-1081).
+        final snapshot = await reminders.saveUpload(uploadDraft);
+        if (generation != _generation) return;
+        final content = uploadOutcomeContent(upload, uploadState);
+        _appendSaathiMessage(content.text, sections: content.sections);
+        if (uploadDraft.verificationStatus == 'VERIFIED' && sessionId != null) {
+          await reminders.syncContext(sessionId, snapshot);
+          // PARITY TODO (reminders chat): offer the reminder set-up here (App.tsx:1069-1079).
+        }
+      } catch (_) {
+        if (generation != _generation) return;
+        _appendSaathiMessage('पर्ची की जानकारी अभी समझाई नहीं जा सकी। कृपया थोड़ी देर बाद फिर प्रयास करें।');
+      }
+    }
+    if (generation != _generation) return;
     state = state.copyWith(isProcessing: false);
   }
 
@@ -402,6 +426,8 @@ class ChatController extends Notifier<ChatState> {
       if (generation == _generation && state.sessionId == failedSessionId) {
         state = state.copyWith(sessionId: () => null);
       }
+      // The new session must be told about the verified plan again (App.tsx:655-656).
+      ref.read(medicineRemindersControllerProvider.notifier).resetContextSync();
       final replacement = await _api.createPatientSession(user.language);
       if (replacement == null) throw AppException('VDA_SESSION_UNAVAILABLE');
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');

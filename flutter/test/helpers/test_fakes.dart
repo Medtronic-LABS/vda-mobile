@@ -20,6 +20,8 @@ import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dar
 import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_status_store.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
+import 'package:sehat_saathi/features/reminders/data/reminder_store_storage.dart';
 
 /// Lets async work (microtasks and zero timers) finish in plain unit tests.
 Future<void> settle() async {
@@ -294,7 +296,121 @@ class FakePrescriptionApi extends PrescriptionApi {
     statusSessionIds.add(sessionId);
     return onCurrent();
   }
+
+  /// Each `/prescription-context` call, in order.
+  final List<
+    ({String sessionId, String recordId, int planRevision, List<({String medicineName, List<String> times})> reminders})
+  >
+  contextCalls = [];
+
+  /// Set to make `/prescription-context` fail.
+  Object? contextError;
+
+  @override
+  Future<void> refreshContext(
+    String sessionId,
+    String recordId,
+    int planRevision,
+    List<({String medicineName, List<String> times})> reminders,
+  ) async {
+    contextCalls.add((sessionId: sessionId, recordId: recordId, planRevision: planRevision, reminders: reminders));
+    final error = contextError;
+    if (error != null) throw error;
+  }
 }
+
+/// Keeps the reminder store in memory instead of phone storage.
+class MemoryReminderStoreStorage extends ReminderStoreStorage {
+  MemoryReminderStoreStorage([this.value]);
+
+  String? value;
+  int writes = 0;
+
+  @override
+  Future<String?> read() async => value;
+
+  @override
+  Future<void> write(String value) async {
+    writes++;
+    this.value = value;
+  }
+}
+
+/// Records alarms instead of scheduling them on a phone.
+class FakeReminderNotifications implements ReminderNotifications {
+  FakeReminderNotifications({this.supported = true, this.granted = true, this.grantOnRequest = true});
+
+  @override
+  final bool supported;
+  bool granted;
+  bool grantOnRequest;
+  int permissionRequests = 0;
+
+  /// Alarms waiting, by id.
+  final Map<int, ReminderAlarm> scheduled = {};
+  final List<List<int>> cancelCalls = [];
+  final List<List<ReminderAlarm>> scheduleCalls = [];
+
+  @override
+  Future<bool> isPermissionGranted() async => granted;
+
+  @override
+  Future<bool> requestPermission() async {
+    permissionRequests++;
+    granted = grantOnRequest;
+    return granted;
+  }
+
+  @override
+  Future<void> cancel(List<int> ids) async {
+    cancelCalls.add(ids);
+    ids.forEach(scheduled.remove);
+  }
+
+  @override
+  Future<void> schedule(List<ReminderAlarm> alarms) async {
+    scheduleCalls.add(alarms);
+    for (final alarm in alarms) {
+      scheduled[alarm.id] = alarm;
+    }
+  }
+
+  @override
+  Future<List<PendingReminderAlarm>> pending() async => [
+    for (final alarm in scheduled.values) PendingReminderAlarm(id: alarm.id, patientId: alarm.patientId),
+  ];
+}
+
+/// A verified medicine as the backend sends it in a verified plan.
+PrescriptionMedicine verifiedMedicine(
+  String name, {
+  String? strength = '5 mg',
+  String? frequency = 'once daily',
+  String? timing,
+  String? confidence = 'WORKER_VERIFIED',
+}) => PrescriptionMedicine(
+  medicationName: name,
+  strength: strength,
+  frequency: frequency,
+  timing: timing,
+  confidence: confidence,
+);
+
+/// A verified, active plan as the status reply's `activePlan`.
+PrescriptionRecord verifiedPlan({
+  String id = 'rec-1',
+  int planRevision = 1,
+  String? updatedAt = '2026-12-09T10:00:00Z',
+  List<PrescriptionMedicine>? medications,
+}) => PrescriptionRecord(
+  id: id,
+  extractionStatus: 'EXTRACTED',
+  verificationStatus: 'VERIFIED',
+  activePlan: true,
+  planRevision: planRevision,
+  updatedAt: updatedAt,
+  medications: medications ?? [verifiedMedicine('Amlodipine'), verifiedMedicine('Metformin', frequency: 'twice daily')],
+);
 
 /// Keeps the prescription status and notice in memory instead of phone storage.
 class MemoryPrescriptionStatusStore extends PrescriptionStatusStore {

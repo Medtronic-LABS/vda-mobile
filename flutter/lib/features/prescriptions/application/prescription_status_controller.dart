@@ -8,6 +8,7 @@ import 'package:sehat_saathi/features/prescriptions/application/prescription_cha
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_status_store.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 final prescriptionStatusStoreProvider = Provider<PrescriptionStatusStore>((ref) => PrescriptionStatusStore());
 
@@ -116,8 +117,10 @@ class PrescriptionStatusController extends Notifier<PrescriptionStatusState> {
     }
     if (generation != _generation) return null;
     state = state.copyWith(latestSubmission: () => current.latestSubmission);
-    // PARITY TODO (reminders): save a verified active plan to the reminder store, sync it to /prescription-context,
-    // and keep the Medicines tab's draft up to date (App.tsx:547-572).
+    // Save a verified active plan on the phone, send it to /prescription-context, and keep the Medicines tab's
+    // prescription up to date (App.tsx:547-575). A failure here fails the whole check, as in the PWA.
+    await ref.read(medicineRemindersControllerProvider.notifier).applyPrescriptionState(userId, sessionId, current);
+    if (generation != _generation) return null;
     return current;
   }
 
