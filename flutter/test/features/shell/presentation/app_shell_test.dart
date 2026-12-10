@@ -14,6 +14,7 @@ import 'package:sehat_saathi/features/prescriptions/application/prescription_sta
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
+import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -30,6 +31,7 @@ void main() {
   late RecordingChimePlayer chime;
   late FakeAuthService auth;
   late FakeFacilitiesApi facilities;
+  late FakeVoiceRecorder recorder;
   final user = UserProfile.fromJson(userJson());
 
   Future<void> pumpShell(WidgetTester tester, {String lang = 'hi'}) async {
@@ -42,6 +44,7 @@ void main() {
           chimePlayerProvider.overrideWithValue(chime),
           authServiceProvider.overrideWithValue(auth),
           facilitiesApiProvider.overrideWithValue(facilities),
+          voiceRecorderProvider.overrideWithValue(recorder),
           languageProvider.overrideWith(() => _FixedLanguage(lang)),
         ],
         child: MaterialApp(home: AppShell(user: user)),
@@ -53,6 +56,7 @@ void main() {
     chime = RecordingChimePlayer();
     auth = FakeAuthService();
     facilities = FakeFacilitiesApi();
+    recorder = FakeVoiceRecorder();
   });
 
   testWidgets('shows the four live tabs with the PWA Hindi labels, chat first', (tester) async {
@@ -77,6 +81,21 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('मेरी दवाइयां व रिमाइंडर'), findsOneWidget); // the real Medicines tab
     expect(chime.played, ['start']);
+  });
+
+  testWidgets('opening another tab stops a voice recording, as the PWA removes the chat tab', (tester) async {
+    await pumpShell(tester);
+    await tester.tap(find.byKey(const Key('chat-mic')));
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('सुन रहे हैं... कृपया बोलिए'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('tab-reminders')));
+    await tester.pump();
+    await tester.pump();
+    expect(recorder.calls, ['start', 'cancel']);
+    await tester.tap(find.byKey(const Key('tab-vda')));
+    await tester.pumpAndSettle();
+    expect(find.text('सुन रहे हैं... कृपया बोलिए'), findsNothing);
   });
 
   testWidgets('the profile tab opens the real Profile screen', (tester) async {

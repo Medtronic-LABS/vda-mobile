@@ -24,6 +24,9 @@ import 'package:sehat_saathi/features/prescriptions/data/prescription_status_sto
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
 import 'package:sehat_saathi/features/reminders/data/reminder_store_storage.dart';
+import 'package:sehat_saathi/features/voice/data/speech_player.dart';
+import 'package:sehat_saathi/features/voice/data/voice_api.dart';
+import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
 
 /// Lets async work (microtasks and zero timers) finish in plain unit tests.
 Future<void> settle() async {
@@ -571,5 +574,100 @@ class FakeFacilitiesApi extends FacilitiesApi {
   Future<SchemeDirectory> schemes() async {
     schemeCalls++;
     return onSchemes();
+  }
+}
+
+/// The microphone for tests. [stop] returns [audio]; [startFailure] makes [start] fail.
+class FakeVoiceRecorder implements VoiceRecorder {
+  final List<String> calls = [];
+  RecorderFailure? startFailure;
+  RecordedAudio? audio = (bytes: Uint8List(4096), mimeType: 'audio/mp4');
+
+  /// When set, [start] waits for it (the permission question still open).
+  Completer<void>? startGate;
+
+  @override
+  Future<void> start() async {
+    calls.add('start');
+    if (startGate case final gate?) await gate.future;
+    if (startFailure case final reason?) throw VoiceRecorderException(reason);
+  }
+
+  @override
+  Future<RecordedAudio?> stop() async {
+    calls.add('stop');
+    return audio;
+  }
+
+  @override
+  Future<void> cancel() async => calls.add('cancel');
+}
+
+/// One piece of audio given to [FakeSpeechPlayer].
+class FakePlayback {
+  FakePlayback(this.audio, this.rate, this.onPlaying);
+
+  final Uint8List audio;
+  final double rate;
+  final void Function() onPlaying;
+  final Completer<void> done = Completer<void>();
+
+  /// The sound starts.
+  void start() => onPlaying();
+
+  /// The sound reaches its end.
+  void finish() {
+    if (!done.isCompleted) done.complete();
+  }
+
+  /// The player cannot play it.
+  void fail() {
+    if (!done.isCompleted) done.completeError(StateError('cannot play'));
+  }
+}
+
+/// The audio player for tests: every piece waits until the test finishes it.
+class FakeSpeechPlayer implements SpeechPlayer {
+  final List<FakePlayback> playbacks = [];
+  int stops = 0;
+
+  FakePlayback get current => playbacks.last;
+
+  @override
+  Future<void> play(Uint8List audio, {required double rate, required void Function() onPlaying}) {
+    final playback = FakePlayback(audio, rate, onPlaying);
+    playbacks.add(playback);
+    return playback.done.future;
+  }
+
+  @override
+  void stop() {
+    stops++;
+    for (final playback in playbacks) {
+      playback.finish();
+    }
+  }
+}
+
+/// The voice server for tests. Records every call; the handlers decide the replies.
+class FakeVoiceApi extends VoiceApi {
+  FakeVoiceApi() : super(ApiClient(''));
+
+  final List<({int bytes, String mimeType, String lang, int? durationMs})> transcribed = [];
+  final List<({String text, String lang})> synthesized = [];
+
+  FutureOr<String> Function() onTranscribe = () => 'what is my dose';
+  FutureOr<Uint8List> Function(String text) onSynthesize = (text) => Uint8List.fromList(utf8.encode(text));
+
+  @override
+  Future<String> transcribe(RecordedAudio audio, String lang, {int? durationMs}) async {
+    transcribed.add((bytes: audio.bytes.length, mimeType: audio.mimeType, lang: lang, durationMs: durationMs));
+    return onTranscribe();
+  }
+
+  @override
+  Future<Uint8List> synthesize(String text, String lang) async {
+    synthesized.add((text: text, lang: lang));
+    return onSynthesize(text);
   }
 }

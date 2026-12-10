@@ -386,7 +386,7 @@ class ChatController extends Notifier<ChatState> {
 
   /// The chat message when a health worker decides on a prescription, with the banner's text (App.tsx:528-537).
   /// [cursor] is `<id>:<status>:<updatedAt>`, so the message id is the PWA's `prescription-status-<cursor>`.
-  /// PARITY TODO (voice): it is read aloud automatically when auto-voice is on.
+  /// Read aloud automatically when auto-voice is on, like every new Sehat Saathi message (VoiceController).
   void addPrescriptionStatusMessage(String cursor, String notice) {
     final message = ChatMessage(
       id: 'prescription-status-$cursor',
@@ -403,7 +403,7 @@ class ChatController extends Notifier<ChatState> {
   int _localMessageSequence = 0;
 
   /// A Sehat Saathi message the app writes itself, Hindi in every language (App.tsx:365-387).
-  /// PARITY TODO (voice): it is read aloud automatically when auto-voice is on.
+  /// Read aloud automatically when auto-voice is on, like every new Sehat Saathi message (VoiceController).
   void _appendSaathiMessage(String textHi, {List<ChatSection> sections = const []}) {
     _localMessageSequence++;
     final now = DateTime.now();

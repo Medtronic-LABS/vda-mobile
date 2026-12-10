@@ -1,9 +1,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
-    <!-- Same app permissions as the PWA (vda-mobile AndroidManifest.xml:42-49). Microphone permissions are added
-         with the voice feature. -->
+    <!-- Same app permissions as the PWA (vda-mobile AndroidManifest.xml:42-49). -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Voice questions: the microphone (asked for at the first tap on the mic). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Medicine reminder alarms, as the PWA's notification plugin declares them
          (@capacitor/local-notifications AndroidManifest.xml:26-29). POST_NOTIFICATIONS comes from the
          flutter_local_notifications package, with VIBRATE. -->

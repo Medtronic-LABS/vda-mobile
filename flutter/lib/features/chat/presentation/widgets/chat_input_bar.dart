@@ -1,12 +1,13 @@
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/theme.dart';
+import 'package:sehat_saathi/core/widgets/tailwind_animations.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_file_rules.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
 /// The bottom input deck of the chat, copied from the PWA (VdaTab.tsx:939-1090): photo and upload buttons,
 /// suggestion chips, the text box with its send button, and the big microphone button.
-/// Everything is disabled while an answer is being prepared.
+/// Everything is disabled while an answer is being prepared or a voice question is on its way.
 class ChatInputBar extends StatefulWidget {
   const ChatInputBar({
     super.key,
@@ -21,6 +22,9 @@ class ChatInputBar extends StatefulWidget {
     this.onPickPrescription,
     this.onSendPrescription,
     this.onMicTap,
+    this.recording = false,
+    this.inputClears = 0,
+    this.onTypedSend,
   });
 
   final String lang;
@@ -48,8 +52,18 @@ class ChatInputBar extends StatefulWidget {
   /// Sends the chosen file with the typed text, or "[Prescription Attachment: <name>]" when nothing was typed.
   final void Function(PrescriptionFile file, String text)? onSendPrescription;
 
-  /// PARITY TODO: voice recording arrives with the voice step (VdaTab.tsx:1067-1088).
+  /// The big microphone: starts and stops a voice question (VdaTab.tsx:397-409, 1067-1088).
   final VoidCallback? onMicTap;
+
+  /// A voice question is being recorded: the microphone turns red.
+  final bool recording;
+
+  /// Goes up when a voice question is sent; the text box is then emptied (VdaTab.tsx:361).
+  final int inputClears;
+
+  /// Called after a question is sent with the send button, so the voice rows clear (VdaTab.tsx:564-565).
+  /// Not called for the suggestion chips, as in the PWA.
+  final VoidCallback? onTypedSend;
 
   @override
   State<ChatInputBar> createState() => _ChatInputBarState();
@@ -81,6 +95,8 @@ class _ChatInputBarState extends State<ChatInputBar> {
       _selectedFile = null;
       _attachmentError = null;
     }
+    // A voice question was sent: empty the text box (the PWA's setInputText(''), VdaTab.tsx:361).
+    if (widget.inputClears != oldWidget.inputClears) _text.clear();
   }
 
   @override
@@ -114,6 +130,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
     }
     _text.clear();
     setState(() => _selectedFile = null);
+    widget.onTypedSend?.call();
   }
 
   /// VdaTab.tsx:459-483: check the type, then the size, then keep the file.
@@ -215,7 +232,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
             children: [
               Expanded(child: _textBox(hi, enabled)),
               const SizedBox(width: 8),
-              _MicButton(enabled: enabled, onTap: widget.onMicTap),
+              _MicButton(enabled: enabled, recording: widget.recording, onTap: widget.onMicTap),
             ],
           ),
         ],
@@ -378,11 +395,13 @@ class _SuggestionChip extends StatelessWidget {
   }
 }
 
-/// The big thumb-friendly microphone button (VdaTab.tsx:1067-1088). The recording state comes with voice.
+/// The big thumb-friendly microphone button (VdaTab.tsx:1067-1088): green with a mic, or while recording red
+/// with a crossed-out mic, a red ring, a slow fade and a growing outline.
 class _MicButton extends StatelessWidget {
-  const _MicButton({required this.enabled, required this.onTap});
+  const _MicButton({required this.enabled, required this.recording, required this.onTap});
 
   final bool enabled;
+  final bool recording;
   final VoidCallback? onTap;
 
   @override
@@ -397,32 +416,88 @@ class _MicButton extends StatelessWidget {
         child: GestureDetector(
           key: const Key('chat-mic'),
           onTap: enabled ? onTap : null,
-          child: Container(
-            width: 44,
-            height: 44,
-            decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(16),
-              gradient: const LinearGradient(
-                begin: Alignment.bottomLeft,
-                end: Alignment.topRight,
-                colors: [VdaColors.emerald500, VdaColors.teal400],
-              ),
-              border: Border.all(color: VdaColors.emerald400.withValues(alpha: 0.3), width: 2),
-              boxShadow: [
-                BoxShadow(
-                  color: VdaColors.emerald950.withValues(alpha: 0.6),
-                  blurRadius: 25,
-                  spreadRadius: -5,
-                  offset: const Offset(0, 20),
-                ),
-              ],
-            ),
-            child: const Icon(LucideIcons.mic, size: 20, color: VdaColors.slate950),
-          ),
+          child: recording ? const _RecordingMic() : const _IdleMic(),
         ),
       ),
     );
   }
+}
+
+/// `bg-gradient-to-tr from-emerald-500 to-teal-400 ring-2 ring-emerald-400/30 shadow-xl shadow-emerald-950/60`.
+class _IdleMic extends StatelessWidget {
+  const _IdleMic();
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: 44,
+    height: 44,
+    decoration: BoxDecoration(
+      borderRadius: BorderRadius.circular(16),
+      gradient: const LinearGradient(
+        begin: Alignment.bottomLeft,
+        end: Alignment.topRight,
+        colors: [VdaColors.emerald500, VdaColors.teal400],
+      ),
+      border: Border.all(color: VdaColors.emerald400.withValues(alpha: 0.3), width: 2),
+      boxShadow: [
+        BoxShadow(
+          color: VdaColors.emerald950.withValues(alpha: 0.6),
+          blurRadius: 25,
+          spreadRadius: -5,
+          offset: const Offset(0, 20),
+        ),
+      ],
+    ),
+    child: const Icon(LucideIcons.mic, size: 20, color: VdaColors.slate950),
+  );
+}
+
+/// `bg-red-500 text-white ring-4 ring-red-500/40 shadow-red-950 animate-pulse`, with a `border-2 border-red-400
+/// animate-ping opacity-75` outline 4 px outside it.
+class _RecordingMic extends StatelessWidget {
+  const _RecordingMic();
+
+  @override
+  Widget build(BuildContext context) => TailwindPulse(
+    child: Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Container(
+          key: const Key('chat-mic-recording'),
+          width: 44,
+          height: 44,
+          decoration: BoxDecoration(
+            color: VdaColors.red500,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(color: VdaColors.red500.withValues(alpha: 0.4), spreadRadius: 4),
+              const BoxShadow(color: VdaColors.red950, blurRadius: 25, spreadRadius: -5, offset: Offset(0, 20)),
+            ],
+          ),
+          child: const Icon(LucideIcons.micOff, size: 20, color: Colors.white),
+        ),
+        Positioned(
+          left: -4,
+          top: -4,
+          right: -4,
+          bottom: -4,
+          child: IgnorePointer(
+            child: Opacity(
+              opacity: 0.75,
+              child: TailwindPing(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: VdaColors.red400, width: 2),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
 }
 
 /// The chosen file above the input row: thumbnail or file icon, name, "123.4 KB • JPEG" and an X

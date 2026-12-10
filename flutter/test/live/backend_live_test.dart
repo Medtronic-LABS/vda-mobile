@@ -2,10 +2,16 @@
 //
 // Skipped unless a backend is given. Run against the local backend with a synthetic test account:
 //   flutter test test/live --dart-define=LIVE_BACKEND=http://127.0.0.1:3000 \
-//       --dart-define=LIVE_PHONE=<test phone> --dart-define=LIVE_MPIN=<test mPIN> \n//       --dart-define=LIVE_WRONG_PIN_PHONE=<account kept for wrong-PIN tests>
+//       --dart-define=LIVE_PHONE=<test phone> --dart-define=LIVE_MPIN=<test mPIN> \
+//       --dart-define=LIVE_WRONG_PIN_PHONE=<account kept for wrong-PIN tests>
+// Voice: LIVE_VOICE_OUT=<file> saves the spoken answer; LIVE_VOICE_M4A=<file> sends a recording (mono AAC .m4a,
+// what the phone records) as a voice question. The voice test needs a backend with a speech service; the local one
+// has none set up (Dhvaani and Sravaani unreachable, Sarvam off), so it answers 503 there, as it does for the PWA.
 // Never point it at the live server or a real patient's account.
 @Tags(['live'])
 library;
+
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sehat_saathi/core/network/api_client.dart';
@@ -14,6 +20,7 @@ import 'package:sehat_saathi/features/auth/application/auth_service.dart';
 import 'package:sehat_saathi/features/auth/data/auth_api.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
+import 'package:sehat_saathi/features/voice/data/voice_api.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -21,6 +28,8 @@ const _backend = String.fromEnvironment('LIVE_BACKEND');
 const _phone = String.fromEnvironment('LIVE_PHONE');
 const _mpin = String.fromEnvironment('LIVE_MPIN');
 const _wrongPinPhone = String.fromEnvironment('LIVE_WRONG_PIN_PHONE');
+const _voiceOut = String.fromEnvironment('LIVE_VOICE_OUT');
+const _voiceM4a = String.fromEnvironment('LIVE_VOICE_M4A');
 
 void main() {
   final skip = _backend.isEmpty || _phone.isEmpty || _mpin.isEmpty
@@ -103,6 +112,34 @@ void main() {
     },
     skip: skip,
     timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'live: an answer is spoken (TTS), and a phone recording is heard (STT)',
+    () async {
+      final client = ApiClient(_backend);
+      final auth = AuthService(api: AuthApi(client), client: client, storage: MemoryTokenStorage());
+      final voice = VoiceApi(client);
+      await auth.login(_phone, _mpin);
+
+      final audio = await voice.synthesize('बुखार हो तो खूब पानी पिएँ और आराम करें।', 'hi');
+      expect(audio.length, greaterThan(1000));
+      final header = String.fromCharCodes(audio.take(4));
+      // ignore: avoid_print
+      print('TTS ok: ${audio.length} bytes, starts with "$header"');
+      if (_voiceOut.isNotEmpty) File(_voiceOut).writeAsBytesSync(audio);
+
+      if (_voiceM4a.isNotEmpty) {
+        final recording = File(_voiceM4a).readAsBytesSync();
+        final transcript = await voice.transcribe((bytes: recording, mimeType: 'audio/mp4'), 'hi', durationMs: 3000);
+        expect(transcript.trim(), isNotEmpty);
+        // ignore: avoid_print
+        print('STT ok (.m4a, ${recording.length} bytes): "${transcript.trim()}"');
+      }
+      await auth.logout();
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 5)),
   );
 
   // Uses a separate account kept for wrong-PIN tests, so the main test account is never locked

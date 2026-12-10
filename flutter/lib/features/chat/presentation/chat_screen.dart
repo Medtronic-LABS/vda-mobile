@@ -16,13 +16,19 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indic
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
+import 'package:sehat_saathi/features/voice/presentation/voice_status_rows.dart';
 
 /// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck,
 /// the prescription photo review over the chat, and the SOS dial over everything.
 class ChatScreen extends ConsumerStatefulWidget {
-  const ChatScreen({super.key, required this.user});
+  const ChatScreen({super.key, required this.user, this.visible = true});
 
   final UserProfile user;
+
+  /// The chat tab is the one open. The screen is kept while another tab is open, but voice behaves as if it
+  /// had closed, as in the PWA, which removes the chat tab (see VoiceController).
+  final bool visible;
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -31,10 +37,13 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scroll = ScrollController();
   bool _showSos = false;
+  late final VoiceController _voice;
 
   @override
   void initState() {
     super.initState();
+    _voice = ref.read(voiceControllerProvider.notifier);
+    if (widget.visible) _tellVoice();
     // A photo taken just before Android closed the app comes back for review (VdaTab.tsx:533-544).
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
@@ -43,7 +52,23 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   }
 
   @override
+  void didUpdateWidget(ChatScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.visible != oldWidget.visible) _tellVoice();
+  }
+
+  /// Providers cannot change while the screen is being built, so voice hears about it just after.
+  void _tellVoice() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.visible ? _voice.chatShown() : _voice.chatHidden();
+    });
+  }
+
+  @override
   void dispose() {
+    final voice = _voice;
+    Future.microtask(voice.chatHidden);
     _scroll.dispose();
     super.dispose();
   }
@@ -69,7 +94,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final controller = ref.read(chatControllerProvider.notifier);
     final camera = ref.watch(prescriptionPhotoControllerProvider);
     final photos = ref.read(prescriptionPhotoControllerProvider.notifier);
+    final voice = ref.watch(voiceControllerProvider);
     ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
+    ref.listen(voiceControllerProvider.select((voice) => voice.phase), (_, _) => _scrollToBottom());
     ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
 
     final wide = MediaQuery.sizeOf(context).width >= 640;
@@ -80,11 +107,14 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           key: ValueKey(message.id),
           message: message,
           lang: lang,
+          isSpeaking: voice.speakingMessageId == message.id,
+          onReadAloud: () => _voice.readAloud(message),
           below: message.isUser && emergency?.messageId == message.id
               ? EmergencyCard(facilities: emergency!.facilities, lang: lang, onBack: controller.dismissEmergency)
               : null,
         ),
       if (network != NetworkState.online) OfflineBanner(state: network, lang: lang),
+      ...voiceStatusRows(voice, lang, onCancelRecording: _voice.cancelRecording),
       if (chat.isProcessing) ProcessingIndicator(lang: lang),
     ];
 
@@ -112,8 +142,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
               ),
               ChatInputBar(
                 lang: lang,
-                enabled: !chat.isProcessing,
+                enabled: !chat.isProcessing && !voice.busy,
                 onSend: controller.sendMessage,
+                onMicTap: _voice.toggleListening,
+                recording: voice.phase == VoicePhase.recording,
+                inputClears: voice.inputClears,
+                onTypedSend: _voice.typedQuestionSent,
                 onTakePhoto: () => photos.takePhoto(lang: lang),
                 cameraOpening: camera.opening,
                 cameraError: camera.error,

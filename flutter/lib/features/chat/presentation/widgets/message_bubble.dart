@@ -2,6 +2,7 @@ import 'package:flutter/gestures.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/theme.dart';
+import 'package:sehat_saathi/core/widgets/tailwind_animations.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -21,7 +22,7 @@ class MessageBubble extends StatelessWidget {
   final ChatMessage message;
   final String lang;
 
-  /// PARITY TODO: wired to text-to-speech in the voice step (VdaTab.tsx:745-757).
+  /// "सुनें": reads the message aloud, or stops it while [isSpeaking] (VdaTab.tsx:745-757).
   final VoidCallback? onReadAloud;
   final bool isSpeaking;
   final Widget? below;
@@ -259,7 +260,8 @@ class _LinkifiedTextState extends State<_LinkifiedText> {
   }
 }
 
-/// "सुनें (बोलकर पढ़ें)" / "आवाज रोकें" under each Sehat Saathi message (VdaTab.tsx:745-757).
+/// "सुनें (बोलकर पढ़ें)" / "आवाज रोकें" under each Sehat Saathi message (VdaTab.tsx:745-757). It pulses while
+/// the message is being read.
 class _ReadAloudButton extends StatelessWidget {
   const _ReadAloudButton({required this.hi, required this.isSpeaking, required this.onTap});
 
@@ -269,7 +271,7 @@ class _ReadAloudButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return GestureDetector(
+    final button = GestureDetector(
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -298,6 +300,7 @@ class _ReadAloudButton extends StatelessWidget {
         ),
       ),
     );
+    return isSpeaking ? TailwindPulse(child: button) : button;
   }
 }
 
