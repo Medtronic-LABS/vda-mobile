@@ -8,6 +8,13 @@ import 'package:uuid/uuid.dart';
 
 const _reminderTitle = 'दवा लेने का समय';
 
+/// A question written partly in Hindi or Hinglish gets a Hindi answer (:698).
+final _hindiQuestion = RegExp(
+  r'[\u0900-\u097f]|\b(?:meri|mera|maine|mujhe|kaunsi|dikhao|galti|kal)\b',
+  caseSensitive: false,
+);
+final _yesterdayWord = RegExp(r'\b(?:yesterday|kal)\b|कल', caseSensitive: false);
+
 /// The medicine reminder engine: saves prescriptions, reminders and dose records on the phone and schedules the
 /// alarms. A copy of the PWA's `MedicineReminderService` (medicine-reminder.service.ts:394-1029), bugs included.
 ///
@@ -461,6 +468,116 @@ class MedicineReminderService {
       todayOutcomeByKey: outcomes,
       activePrescription: activePrescription,
     );
+  }
+
+  // ---------------------------------------------------------------------------------------------------------------
+  // Adherence questions answered on the phone
+  // ---------------------------------------------------------------------------------------------------------------
+
+  /// Answers "which medicine is pending today", "show yesterday's missed medicines", "my streak" and "I marked it
+  /// taken by mistake" from the records on this phone, with no server call (`answerAdherenceQuestion`, :693-759).
+  /// Returns null for every other question. Hindi when the app is in Hindi or the question has a Hindi word.
+  /// "Today" and the dose times are India time (see KNOWN ISSUE #11).
+  Future<String?> answerAdherenceQuestion(String patientId, String query, String language) async {
+    final kind = classifyAdherenceQuestion(query);
+    if (kind == null) return null;
+    return _serial(() async {
+      final (_, patient) = await _patientStore(patientId);
+      final snapshot = _snapshotOf(patient);
+      final hindi = language == 'hi' || _hindiQuestion.hasMatch(query);
+      if (kind == 'CORRECTION') {
+        if (_yesterdayWord.hasMatch(query)) {
+          return hindi
+              ? 'कल का रिकॉर्ड दवाइयाँ टैब से अभी नहीं बदल सकता। मैंने रिकॉर्ड नहीं बदला है।'
+              : 'The Medicines tab cannot correct yesterday’s record yet. I have not changed it.';
+        }
+        return hindi
+            ? 'आज की उसी दवा और समय के लिए दवाइयाँ टैब में “नहीं ली” चुनें। मैंने अभी रिकॉर्ड नहीं बदला है।'
+            : 'For today’s dose, select “Not taken” in Medicines for the same medicine and time. I have not changed the record.';
+      }
+      if (kind == 'STREAK') {
+        if (!snapshot.reminders.any((reminder) => reminder.active && reminder.confirmed)) {
+          return hindi
+              ? 'अभी कोई पुष्ट दवा रिमाइंडर नहीं है, इसलिए लेने की लगातार अवधि उपलब्ध नहीं है।'
+              : 'No confirmed medicine reminders are active, so an adherence streak is unavailable.';
+        }
+        return hindi
+            ? 'आपकी दर्ज दवा लेने की लगातार अवधि ${snapshot.progress.currentStreakDays} दिन है।'
+            : 'Your recorded medicine adherence streak is ${snapshot.progress.currentStreakDays} days.';
+      }
+      final now = _now();
+      final today = indiaDateKey(now);
+      final day = kind == 'MISSED' ? previousDateKey(today) : today;
+      final slots = [
+        for (final reminder in snapshot.reminders)
+          if (reminder.active &&
+              reminder.confirmed &&
+              reminder.startDate.compareTo(day) <= 0 &&
+              (reminder.endDate == null || reminder.endDate!.isEmpty || reminder.endDate!.compareTo(day) >= 0))
+            for (final time in reminder.times) (reminder: reminder, time: time),
+      ];
+      if (slots.isEmpty) {
+        return hindi
+            ? 'उस दिन के लिए कोई पुष्ट दवा रिमाइंडर दर्ज नहीं है।'
+            : 'No confirmed medicine reminders are recorded for that day.';
+      }
+      // The last outcome recorded for each dose of that day, from every reminder (:718-724).
+      final outcomes = <String, AdherenceAction>{};
+      for (final event in patient.events) {
+        if (event.status != 'TAKEN' && event.status != 'SKIPPED' && event.status != 'NOT_TAKEN') continue;
+        final eventDay = (event.scheduledDate ?? '').isNotEmpty
+            ? event.scheduledDate
+            : dateOfScheduledAt(event.scheduledAt);
+        if (eventDay != day) continue;
+        final eventTime = (event.scheduledTime ?? '').isNotEmpty
+            ? event.scheduledTime
+            : timeOfScheduledAt(event.scheduledAt);
+        outcomes['${event.reminderId}:$eventTime'] = event.status;
+      }
+      final scheduled = <String>[];
+      final unrecorded = <String>[];
+      final notTaken = <String>[];
+      final skipped = <String>[];
+      for (final (:reminder, :time) in slots) {
+        final status = outcomes['${reminder.id}:$time'];
+        if (status == 'TAKEN') continue;
+        final label = '${reminder.medicineName} — $time';
+        if (status == 'SKIPPED') {
+          skipped.add(label);
+        } else if (status == 'NOT_TAKEN') {
+          notTaken.add(label);
+        } else if (kind == 'PENDING' && (DateTime.tryParse('${day}T$time:00+05:30')?.isAfter(now) ?? false)) {
+          scheduled.add(label);
+        } else {
+          unrecorded.add(label);
+        }
+      }
+      if (scheduled.isEmpty && unrecorded.isEmpty && notTaken.isEmpty && skipped.isEmpty) {
+        return hindi
+            ? 'उस दिन के सभी पुष्ट रिमाइंडर “ले ली” दर्ज हैं।'
+            : 'All confirmed reminders for that day are recorded as taken.';
+      }
+      final parts = hindi
+          ? [
+              if (scheduled.isNotEmpty) 'आगे के रिमाइंडर: ${scheduled.join(', ')}',
+              if (unrecorded.isNotEmpty) 'समय बीत गया, लेने का रिकॉर्ड नहीं: ${unrecorded.join(', ')}',
+              if (notTaken.isNotEmpty) '“नहीं ली” दर्ज: ${notTaken.join(', ')}',
+              if (skipped.isNotEmpty) '“छोड़ दी” दर्ज: ${skipped.join(', ')}',
+            ]
+          : [
+              if (scheduled.isNotEmpty) 'Upcoming reminders: ${scheduled.join(', ')}',
+              if (unrecorded.isNotEmpty) 'Time passed, no taken record: ${unrecorded.join(', ')}',
+              if (notTaken.isNotEmpty) 'Marked not taken: ${notTaken.join(', ')}',
+              if (skipped.isNotEmpty) 'Marked skipped: ${skipped.join(', ')}',
+            ];
+      final opening = hindi
+          ? (kind == 'MISSED' ? 'कल का रिकॉर्ड: ' : 'आज का रिकॉर्ड: ')
+          : (kind == 'MISSED' ? 'Yesterday’s record: ' : 'Today’s record: ');
+      final closing = hindi
+          ? '। रिकॉर्ड न होना पक्की छूटी खुराक नहीं है; दवाइयाँ टैब में जाँचें।'
+          : '. No record alone does not confirm a missed dose; check Medicines.';
+      return '$opening${parts.join(hindi ? '। ' : '. ')}$closing';
+    });
   }
 
   // ---------------------------------------------------------------------------------------------------------------

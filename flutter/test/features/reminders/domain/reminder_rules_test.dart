@@ -260,4 +260,97 @@ void main() {
     expect(medicine.duration, isNull);
     expect(medicine.uncertaintyReason, 'reason');
   });
+
+  group('which chat questions are about medicines (:249-305), answers from the PWA code in Node', () {
+    test('adherence questions the phone answers itself, and dose decisions it leaves to Sehat Saathi', () {
+      const cases = <(String, String?)>[
+        ('Aaj ki kaunsi medicine pending hai?', 'PENDING'),
+        ('Kal ki missed medicines dikhao.', 'MISSED'),
+        ('Meri medicine lene ki streak kitni hai?', 'STREAK'),
+        ('Maine galti se medicine taken mark kar di.', 'CORRECTION'),
+        ('आज कौन सी मेडिसिन पेंडिंग है?', 'PENDING'),
+        ('कल कौन सी दवाई मिस हुई?', 'MISSED'),
+        ('Aaj ki pending medicine kya abhi le lu?', null),
+        ('Should I take a missed dose now?', null),
+        ('Can I double my pending medicine?', null),
+        ('मेरी कल की दवाई मिस हुई थी, क्या करूँ?', null),
+        ('Meri kal ki dawai miss ho gayi, kya karu?', null),
+        ('Which medicine is pending today?', 'PENDING'),
+        ('Show yesterday missed medicines', 'MISSED'),
+        ('मैं लगातार कितने दिन से दवा ले रहा हूँ?', 'STREAK'),
+        ('आज कौन सी दवाई बाकी है?', 'PENDING'),
+        ('I missed my medicine', null),
+        ('Mera BP kitna hai?', null),
+      ];
+      for (final (question, kind) in cases) {
+        expect(classifyAdherenceQuestion(question), kind, reason: question);
+      }
+    });
+
+    test('the route of a medicine question; only confirmed medicines count by name', () {
+      final snapshot = MedicineReminderSnapshot(
+        activePrescription: LocalPrescription(
+          id: 'rec-1',
+          processedAt: '2026-12-09T06:00:00.000Z',
+          status: 'VERIFIED',
+          verificationStatus: 'VERIFIED',
+          activePlan: true,
+          planRevision: 1,
+          medicines: [
+            LocalPrescriptionMedicine(
+              id: 'm-1',
+              medicineIndex: 0,
+              medicineName: 'Telmisartan',
+              dosageText: '40 mg',
+              confirmed: true,
+              requiresConfirmation: false,
+            ),
+            LocalPrescriptionMedicine(
+              id: 'm-2',
+              medicineIndex: 1,
+              medicineName: 'Amlodipine',
+              dosageText: '5 mg',
+              confirmed: false,
+              requiresConfirmation: true,
+            ),
+          ],
+        ),
+      );
+      const cases = <(String, String)>[
+        ('Mujhe Metformin kab leni hai?', 'PRESCRIPTION_FACT'),
+        ('Should I double my dose?', 'MEDICATION_SAFETY'),
+        ('dawa band kar du?', 'MEDICATION_SAFETY'),
+        ('दो गोली ले लूँ?', 'MEDICATION_SAFETY'),
+        ('reminder kab bajega?', 'REMINDER_QUERY'),
+        ('रिमाइंडर बदलना है', 'REMINDER_QUERY'),
+        ('Metformin kis liye hai?', 'MEDICINE_EDUCATION'),
+        ('यह दवा किस लिए है?', 'MEDICINE_EDUCATION'),
+        ('What is this tablet for?', 'MEDICINE_EDUCATION'),
+        ('सुबह की दवा कौन सी है?', 'PRESCRIPTION_FACT'),
+        ('Telmisartan ke baare mein batao', 'PRESCRIPTION_FACT'),
+        ('Amlodipine ke baare mein batao', 'NONE'),
+        ('Aaj mausam kaisa hai?', 'NONE'),
+        ('BP kya hota hai?', 'NONE'),
+        ('When should I take it?', 'PRESCRIPTION_FACT'),
+      ];
+      for (final (question, route) in cases) {
+        expect(classifyPrescriptionMedicineQuery(question, snapshot), route, reason: question);
+      }
+    });
+
+    test('short follow-ups after a prescription message', () {
+      const cases = <(String, bool)>[
+        ('aur ye?', true),
+        ('isko kab?', false),
+        ('thank you', false),
+        ('it is fine', true),
+        ('शाम को?', true),
+        ('ok', false),
+        ('इसे कब लूँ?', true),
+      ];
+      for (final (question, followUp) in cases) {
+        expect(isPrescriptionMedicineFollowUp(question), followUp, reason: question);
+      }
+    });
+  });
 }

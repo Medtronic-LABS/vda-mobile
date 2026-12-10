@@ -325,3 +325,96 @@ PrescriptionReminderDraft localPrescriptionToReminderDraft(String patientId, Loc
           ),
       ],
     );
+
+// ---------------------------------------------------------------------------------------------------------------
+// Which chat questions are about medicines (:249-305). The patterns are copied character for character. As in
+// JavaScript, `\b` only treats English letters, digits and `_` as word letters.
+// ---------------------------------------------------------------------------------------------------------------
+
+final _medicineQuestionPattern = RegExp(
+  r'(?:\b(?:medicine|medicines|medication|dose|dosage|tablet|tablets|pill|pills|reminder|reminders|prescription|dawai|dava)\b|दवाई|दवाइ|दवा|मेडिसिन|औषधि|गोली|गोलियां|खुराक|पर्ची|टैबलेट|रिमाइंडर|(?:कब|समय|कितनी बार)\s*(?:लेना|लूं|लूँ|लें|खाना|दवा|गोली|टैबलेट|रिमाइंडर)|(?:सुबह|शाम|रात)\s*(?:की|को)?\s*(?:दवा|गोली|टैबलेट|रिमाइंडर))',
+  caseSensitive: false,
+);
+final _unsafeMedicineActionPattern = RegExp(
+  r'(?:\b(?:increase|decrease|stop|start|change|adjust|double)\b.{0,32}\b(?:dose|dosage|medicine|medication|pill)\b|\b(?:taking double|double the dose|stop taking)\b|दवा\s*(?:बढ़ाना|घटाना|बंद|बदलना|शुरू)|(?:डबल|दोगुनी)\s*(?:खुराक|dose)|(?:दो|2)\s*(?:गोली|tablet|tablets|pills?)|(?:dose|dawa|medicine|dosage|medication)\s+(?:increase|decrease|stop|start|change|adjust|double|kam|zyada|badhana|ghatana|band))',
+  caseSensitive: false,
+);
+final _medicineEducationPattern = RegExp(
+  r'(?:किस\s*(?:लिए|काम)|kis\s*(?:liye|liye)|क्या\s*(?:करती|करता|है)|kya\s*(?:karti|karta)|क्या\s*काम|what\s*(?:does|is)|why\s*(?:is|was)|use\s*(?:करते|करती|hoti|hota|hai)|क्यों\s*(?:दी|दिया|लिखी)|kyon\s*(?:di|likhi)|काम\s*(?:की|का|है))',
+  caseSensitive: false,
+);
+
+// Only explicit reminder questions enter the device reminder path (:258-260).
+final _reminderQueryPattern = RegExp(r'(?:reminder|रिमाइंडर)', caseSensitive: false);
+final _namedMedicineTimingPattern = RegExp(
+  r'\b(?:kab\s+(?:leni|lena|loon|lu)\s+hai|when\s+(?:should\s+i\s+)?take)\b|कब\s*(?:लेनी|लेना|लूं|लूँ|लें)\s*है',
+  caseSensitive: false,
+);
+final _followUpPattern = RegExp(
+  r'(?:\b(?:ye|this|it|these|them)\b|इसे|इसको|इन्हें|इनको|कब|समय|timing|time|सुबह|शाम)',
+  caseSensitive: false,
+);
+final _doseDecisionPattern = RegExp(
+  r'(?:\b(?:should i|can i|what should i|kya main|abhi|now)\b.{0,40}\b(?:take|skip|double|le\s*lu|loon|lena)\b|(?:क्या\s*मैं|अभी|अब).{0,40}(?:ले\s*लूं|ले\s*लूँ|छोड़\s*दूं|दोगुनी)|\bkya\s*kar(?:u|un|oon)\b|क्या\s*कर(?:ूँ|ूं|ें))',
+  caseSensitive: false,
+);
+final _correctionPattern = RegExp(
+  r'\b(?:galti|galat|accidental(?:ly)?|mistake|wrong)\b.{0,45}\b(?:taken|mark|le\s*li|liya)\b|गलती.{0,45}(?:ले ली|मार्क|दर्ज)',
+  caseSensitive: false,
+);
+final _streakPattern = RegExp(
+  r'\b(?:streak|lagatar|continuous)\b|लगातार.{0,25}(?:दिन|दवा)|स्ट्रीक',
+  caseSensitive: false,
+);
+final _pendingPattern = RegExp(
+  r'\b(?:pending|remaining|left to take|baaki|baki)\b|बाकी|लंबित|पेंडिंग',
+  caseSensitive: false,
+);
+final _missedPattern = RegExp(r'\b(?:miss(?:ed)?|skip(?:ped)?|bhool|chhoot)\b|छूट|भूल|मिस', caseSensitive: false);
+final _missedListPattern = RegExp(
+  r'\b(?:show|list|dikhao|kal|yesterday|which|kaunsi|konsi)\b|दिखाओ|कौनसी|कौन\s*सी|कल',
+  caseSensitive: false,
+);
+
+/// Whether the question names a confirmed medicine of the patient's prescription (:262-267).
+bool _hasNamedPrescriptionMedicine(String query, LocalPrescription prescription) {
+  final normalized = query.toLowerCase();
+  return prescription.medicines.any(
+    (medicine) => medicine.confirmed && normalized.contains(medicine.medicineName.toLowerCase()),
+  );
+}
+
+/// The route of a chat question about the prescription (`classifyPrescriptionMedicineQuery`, :269-283):
+/// `MEDICATION_SAFETY`, `REMINDER_QUERY`, `MEDICINE_EDUCATION`, `PRESCRIPTION_FACT` or `NONE`. Anything but `NONE`
+/// asks Sehat Saathi to answer from the verified prescription (`prescription_context_required`).
+String classifyPrescriptionMedicineQuery(String query, MedicineReminderSnapshot snapshot) {
+  final prescription = snapshot.activePrescription;
+  final normalized = query.toLowerCase();
+  final hasNamedMedicine = prescription != null && _hasNamedPrescriptionMedicine(query, prescription);
+  if (isUnsafeMedicineAction(query)) return 'MEDICATION_SAFETY';
+  if (_reminderQueryPattern.hasMatch(normalized)) return 'REMINDER_QUERY';
+  if (_medicineEducationPattern.hasMatch(normalized)) return 'MEDICINE_EDUCATION';
+  if (_medicineQuestionPattern.hasMatch(query) || hasNamedMedicine || _namedMedicineTimingPattern.hasMatch(query)) {
+    return 'PRESCRIPTION_FACT';
+  }
+  return 'NONE';
+}
+
+/// A short follow-up such as "ye kab lena hai?" after a message the app wrote about the prescription (:286).
+bool isPrescriptionMedicineFollowUp(String query) => _followUpPattern.hasMatch(query.trim());
+
+/// A question about changing, stopping or doubling a dose (:289). Only a routing guard: the backend decides.
+bool isUnsafeMedicineAction(String query) => _unsafeMedicineActionPattern.hasMatch(query);
+
+/// Which adherence question the phone answers itself, with no server call (`classifyAdherenceQuestion`, :291-305):
+/// `PENDING` (today), `MISSED` (yesterday), `STREAK` or `CORRECTION`. Null for every other question, and for any
+/// question that also asks what to do about a dose ("should I take it now?"): those go to Sehat Saathi.
+String? classifyAdherenceQuestion(String query) {
+  if (isUnsafeMedicineAction(query) || _doseDecisionPattern.hasMatch(query)) return null;
+  if (_correctionPattern.hasMatch(query)) return 'CORRECTION';
+  if (_streakPattern.hasMatch(query)) return 'STREAK';
+  final medicine = _medicineQuestionPattern.hasMatch(query);
+  if (medicine && _pendingPattern.hasMatch(query)) return 'PENDING';
+  if (medicine && _missedPattern.hasMatch(query) && _missedListPattern.hasMatch(query)) return 'MISSED';
+  return null;
+}

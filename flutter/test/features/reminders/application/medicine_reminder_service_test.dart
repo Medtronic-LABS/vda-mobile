@@ -596,4 +596,140 @@ void main() {
       expect(alarms.listeners, isEmpty);
     });
   });
+
+  group('adherence questions answered on the phone (answerAdherenceQuestion, :693-759)', () {
+    const pendingHinglish = 'Aaj ki kaunsi medicine pending hai?';
+    const hindiClosing = '। रिकॉर्ड न होना पक्की छूटी खुराक नहीं है; दवाइयाँ टैब में जाँचें।';
+
+    test('today: upcoming, time passed with no record, not taken and skipped, in the PWA words', () async {
+      final reminders = service();
+      await saveAndConfirm(reminders, verifiedDraft());
+      // 09:00 in India: 08:00 and 09:00 have passed, 21:00 is still to come.
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'en'),
+        'आज का रिकॉर्ड: आगे के रिमाइंडर: Metformin — 21:00। '
+        'समय बीत गया, लेने का रिकॉर्ड नहीं: Amlodipine — 08:00, Metformin — 09:00$hindiClosing',
+        reason: '"kaunsi" makes it a Hindi answer even in the English app',
+      );
+
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-0', '08:00', 'TAKEN');
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-1', '09:00', 'NOT_TAKEN');
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'en'),
+        'आज का रिकॉर्ड: आगे के रिमाइंडर: Metformin — 21:00। “नहीं ली” दर्ज: Metformin — 09:00$hindiClosing',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Which medicine is pending today?', 'en'),
+        'Today’s record: Upcoming reminders: Metformin — 21:00. Marked not taken: Metformin — 09:00. '
+        'No record alone does not confirm a missed dose; check Medicines.',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Which medicine is pending today?', 'hi'),
+        startsWith('आज का रिकॉर्ड: '),
+      );
+
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-1', '09:00', 'SKIPPED');
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'hi'),
+        'आज का रिकॉर्ड: आगे के रिमाइंडर: Metformin — 21:00। “छोड़ दी” दर्ज: Metformin — 09:00$hindiClosing',
+      );
+    });
+
+    test('all taken, the streak, then yesterday from the next day', () async {
+      now = DateTime.utc(2026, 12, 9, 16, 30); // 22:00 in India
+      final reminders = service();
+      await saveAndConfirm(reminders, verifiedDraft());
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-0', '08:00', 'TAKEN');
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-1', '09:00', 'TAKEN');
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-1', '21:00', 'TAKEN');
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'hi'),
+        'उस दिन के सभी पुष्ट रिमाइंडर “ले ली” दर्ज हैं।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Meri medicine lene ki streak kitni hai?', 'en'),
+        'आपकी दर्ज दवा लेने की लगातार अवधि 1 दिन है।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'What is my medicine streak?', 'en'),
+        'Your recorded medicine adherence streak is 1 days.',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Kal ki missed medicines dikhao.', 'hi'),
+        'उस दिन के लिए कोई पुष्ट दवा रिमाइंडर दर्ज नहीं है।',
+        reason: 'the reminders start today, so yesterday has none',
+      );
+
+      now = DateTime.utc(2026, 12, 10, 4); // 09:30 the next day in India
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Kal ki missed medicines dikhao.', 'hi'),
+        'उस दिन के सभी पुष्ट रिमाइंडर “ले ली” दर्ज हैं।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'hi'),
+        'आज का रिकॉर्ड: आगे के रिमाइंडर: Metformin — 21:00। '
+        'समय बीत गया, लेने का रिकॉर्ड नहीं: Amlodipine — 08:00, Metformin — 09:00$hindiClosing',
+      );
+
+      now = DateTime.utc(2026, 12, 11, 4); // two days later: yesterday had no records
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Show yesterday missed medicines', 'en'),
+        'Yesterday’s record: Time passed, no taken record: Amlodipine — 08:00, Metformin — 09:00, '
+        'Metformin — 21:00. No record alone does not confirm a missed dose; check Medicines.',
+      );
+    });
+
+    test('"today" is the India day: just after midnight every dose is still to come', () async {
+      final reminders = service();
+      await saveAndConfirm(reminders, verifiedDraft());
+      now = DateTime.utc(2026, 12, 9, 19); // 00:30 on 10 December in India
+      expect(
+        await reminders.answerAdherenceQuestion(patient, pendingHinglish, 'hi'),
+        'आज का रिकॉर्ड: आगे के रिमाइंडर: Amlodipine — 08:00, Metformin — 09:00, Metformin — 21:00$hindiClosing',
+      );
+    });
+
+    test('a dose marked by mistake: it says where to change it and changes nothing', () async {
+      final reminders = service();
+      await saveAndConfirm(reminders, verifiedDraft());
+      await reminders.recordAdherenceFromApp(patient, 'rec-1:1:rec-1-0', '08:00', 'TAKEN');
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Maine galti se medicine taken mark kar di.', 'en'),
+        'आज की उसी दवा और समय के लिए दवाइयाँ टैब में “नहीं ली” चुनें। मैंने अभी रिकॉर्ड नहीं बदला है।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Kal galti se medicine taken mark kar di.', 'en'),
+        'कल का रिकॉर्ड दवाइयाँ टैब से अभी नहीं बदल सकता। मैंने रिकॉर्ड नहीं बदला है।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'By mistake I marked it taken', 'en'),
+        'For today’s dose, select “Not taken” in Medicines for the same medicine and time. '
+        'I have not changed the record.',
+      );
+      expect((await reminders.snapshot(patient)).todayOutcomeByKey, {'rec-1:1:rec-1-0:08:00': 'TAKEN'});
+    });
+
+    test('no reminders, another patient, and questions it leaves to Sehat Saathi', () async {
+      final reminders = service();
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'Meri medicine lene ki streak kitni hai?', 'hi'),
+        'अभी कोई पुष्ट दवा रिमाइंडर नहीं है, इसलिए लेने की लगातार अवधि उपलब्ध नहीं है।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion(patient, 'What is my medicine streak?', 'en'),
+        'No confirmed medicine reminders are active, so an adherence streak is unavailable.',
+      );
+      await saveAndConfirm(reminders, verifiedDraft());
+      expect(
+        await reminders.answerAdherenceQuestion('user-2', pendingHinglish, 'hi'),
+        'उस दिन के लिए कोई पुष्ट दवा रिमाइंडर दर्ज नहीं है।',
+      );
+      expect(
+        await reminders.answerAdherenceQuestion('user-2', 'Which medicine is pending today?', 'en'),
+        'No confirmed medicine reminders are recorded for that day.',
+      );
+      expect(await reminders.answerAdherenceQuestion(patient, 'Mujhe Metformin kab leni hai?', 'hi'), isNull);
+      expect(await reminders.answerAdherenceQuestion(patient, 'Should I take a missed dose now?', 'en'), isNull);
+    });
+  });
 }

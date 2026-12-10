@@ -13,6 +13,7 @@ import 'package:sehat_saathi/features/prescriptions/application/prescription_sta
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/reminders/domain/reminder_models.dart';
+import 'package:sehat_saathi/features/reminders/domain/reminder_rules.dart';
 import 'package:uuid/uuid.dart';
 
 final chatApiProvider = Provider<ChatApi>((ref) => ChatApi(ref.watch(apiClientProvider)));
@@ -182,16 +183,39 @@ class ChatController extends Notifier<ChatState> {
     // A new question never inherits an earlier emergency card (App.tsx:921-923).
     state = state.copyWith(isProcessing: true, emergency: () => null, messages: [...state.messages, userMessage]);
 
-    // PARITY TODO: the device-local reminder set-up conversation (App.tsx:948-967) and local adherence
-    // answers (App.tsx:1104-1111) come with the medicines and reminders feature.
+    // KNOWN ISSUE #56 (not built): here the PWA first lets its reminder set-up conversation answer (App.tsx:948-967).
+    // That conversation never starts in the PWA, so nothing is answered here.
 
     final session = await _sessionForSend(user, lang, generation);
     if (session.failed) return;
     final sessionId = session.sessionId;
 
     try {
-      // PARITY TODO: send prescription_context_required for medicine questions (App.tsx:1096-1118, 1131-1132)
-      // once the prescription feature provides the local reminder snapshot.
+      // After a message the app wrote about the prescription, a short follow-up ("ye kab lena hai?") is a
+      // prescription question too (App.tsx:1095-1099).
+      ChatMessage? latestAssistant;
+      for (final message in state.messages.reversed) {
+        if (message.sender == 'vda') {
+          latestAssistant = message;
+          break;
+        }
+      }
+      final followsLocalPrescriptionAnswer =
+          (latestAssistant?.id.startsWith('local-prescription-') ?? false) && isPrescriptionMedicineFollowUp(userText);
+      final localSnapshot = await ref.read(medicineRemindersControllerProvider.notifier).reload(user.id);
+      if (generation != _generation) return;
+      // "Which medicine is pending?", "my streak" and the like are answered from the phone (App.tsx:1103-1111).
+      final adherenceAnswer = await ref
+          .read(medicineReminderServiceProvider)
+          .answerAdherenceQuestion(user.id, userText, lang);
+      if (generation != _generation) return;
+      if (adherenceAnswer != null) {
+        _appendSaathiMessage(adherenceAnswer);
+        return;
+      }
+      // A medicine question asks Sehat Saathi to answer from the verified prescription (App.tsx:1112-1118).
+      final prescriptionQuestion =
+          classifyPrescriptionMedicineQuery(userText, localSnapshot) != 'NONE' || followsLocalPrescriptionAnswer;
       if (sessionId == null) throw AppException('VDA_SESSION_UNAVAILABLE');
       final pending = _pendingRetry;
       final key =
@@ -199,7 +223,15 @@ class ChatController extends Notifier<ChatState> {
           ? pending.key
           : 'turn-${const Uuid().v4()}';
       attemptedKey = key;
-      final result = await _processSafeTextTurn(userText, sessionId, key, lang, user, generation);
+      final result = await _processSafeTextTurn(
+        userText,
+        sessionId,
+        key,
+        lang,
+        user,
+        generation,
+        prescriptionContextRequired: prescriptionQuestion,
+      );
       if (_pendingRetry?.key == key) _pendingRetry = null;
       if (generation != _generation) return;
 
@@ -340,7 +372,8 @@ class ChatController extends Notifier<ChatState> {
         _appendSaathiMessage(content.text, sections: content.sections);
         if (uploadDraft.verificationStatus == 'VERIFIED' && sessionId != null) {
           await reminders.syncContext(sessionId, snapshot);
-          // PARITY TODO (reminders chat): offer the reminder set-up here (App.tsx:1069-1079).
+          // KNOWN ISSUE #56 (not built): here the PWA offers its reminder set-up conversation (App.tsx:1069-1079).
+          // An upload never comes back VERIFIED, so it never does.
         }
       } catch (_) {
         if (generation != _generation) return;
@@ -389,16 +422,24 @@ class ChatController extends Notifier<ChatState> {
   }
 
   /// One question with exactly one retry, using the same key, after an expired session (App.tsx:691-719).
+  /// The retry keeps [prescriptionContextRequired].
   Future<TurnResult> _processSafeTextTurn(
     String text,
     String sessionId,
     String key,
     String lang,
     UserProfile user,
-    int generation,
-  ) async {
+    int generation, {
+    bool prescriptionContextRequired = false,
+  }) async {
     try {
-      return await _api.processQuery(text, lang: lang, sessionId: sessionId, idempotencyKey: key);
+      return await _api.processQuery(
+        text,
+        lang: lang,
+        sessionId: sessionId,
+        prescriptionContextRequired: prescriptionContextRequired,
+        idempotencyKey: key,
+      );
     } on VdaApiError catch (error) {
       if (error.status == 401) {
         await ref.read(authServiceProvider).invalidateAuthentication();
@@ -407,7 +448,13 @@ class ChatController extends Notifier<ChatState> {
       if (!_recoverableSessionCodes.contains(error.code)) rethrow;
       final replacement = await _recoverConversationSession(sessionId, user, generation);
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');
-      return _api.processQuery(text, lang: lang, sessionId: replacement, idempotencyKey: key);
+      return _api.processQuery(
+        text,
+        lang: lang,
+        sessionId: replacement,
+        prescriptionContextRequired: prescriptionContextRequired,
+        idempotencyKey: key,
+      );
     }
   }
 

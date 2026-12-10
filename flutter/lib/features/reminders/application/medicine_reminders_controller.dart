@@ -310,6 +310,15 @@ class MedicineRemindersController extends Notifier<MedicineRemindersState> {
 
   Future<void> refresh() => _apply(_service.snapshot, sync: true);
 
+  /// Reads [userId]'s reminders again and shows them, with no server call: what the chat does before each question
+  /// (`setMedicineReminderSnapshot(localSnapshot)`, App.tsx:1100-1102). Errors reach the caller.
+  Future<MedicineReminderSnapshot> reload(String userId) async {
+    final generation = _generation;
+    final snapshot = await _service.snapshot(userId);
+    if (generation == _generation && userId == _userId) state = state.copyWith(snapshot: snapshot);
+    return snapshot;
+  }
+
   /// Creates the reminders of a reviewed draft (App.tsx:1237-1242).
   Future<void> confirmDraft(PrescriptionReminderDraft draft) async {
     await _apply((_) => _service.confirmDraft(draft), sync: true);

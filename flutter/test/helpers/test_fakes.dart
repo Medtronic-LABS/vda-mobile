@@ -65,7 +65,8 @@ class MemorySessionStore extends SessionStore {
 }
 
 /// One recorded question sent to [FakeChatApi].
-typedef SentTurn = ({String text, String sessionId, String? key, String lang});
+/// [prescriptionContext] is `prescription_context_required`.
+typedef SentTurn = ({String text, String sessionId, String? key, String lang, bool prescriptionContext});
 
 /// A chat server for tests: answers at once, records every call, and can be scripted per question.
 class FakeChatApi extends ChatApi {
@@ -93,7 +94,13 @@ class FakeChatApi extends ChatApi {
     bool prescriptionContextRequired = false,
     String? idempotencyKey,
   }) async {
-    final turn = (text: query, sessionId: sessionId ?? '', key: idempotencyKey, lang: lang);
+    final turn = (
+      text: query,
+      sessionId: sessionId ?? '',
+      key: idempotencyKey,
+      lang: lang,
+      prescriptionContext: prescriptionContextRequired,
+    );
     turns.add(turn);
     return (onTurn ?? (t) => answerFor('Answer: ${t.text}'))(turn);
   }

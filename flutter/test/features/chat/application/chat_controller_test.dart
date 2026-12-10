@@ -290,4 +290,54 @@ void main() {
       expect(api.turns, isEmpty);
     });
   });
+
+  group('medicine questions (App.tsx:1095-1136)', () {
+    test('an adherence question is answered on the phone; nothing is sent to Sehat Saathi', () async {
+      final container = makeContainer()..read(chatControllerProvider);
+      await settle();
+      await container.read(chatControllerProvider.notifier).sendMessage('Which medicine is pending today?');
+
+      final state = container.read(chatControllerProvider);
+      expect(api.turns, isEmpty);
+      final answer = state.messages.last;
+      expect(answer.id, startsWith('local-prescription-'));
+      expect(answer.sender, 'vda');
+      expect(answer.agent, 'medication');
+      expect(answer.text, 'No confirmed medicine reminders are recorded for that day.');
+      expect(answer.audioAvailable, isTrue);
+      expect(state.isProcessing, isFalse);
+      expect(chime.played, ['start']);
+    });
+
+    test('a medicine question asks Sehat Saathi to answer from the verified prescription', () async {
+      final container = makeContainer()..read(chatControllerProvider);
+      await settle();
+      final controller = container.read(chatControllerProvider.notifier);
+      await controller.sendMessage('Metformin kab leni hai?');
+      await controller.sendMessage('BP?');
+      expect(api.turns.map((t) => t.prescriptionContext), [true, false]);
+    });
+
+    test('a short follow-up counts only right after a message the app wrote about the prescription', () async {
+      final container = makeContainer()..read(chatControllerProvider);
+      await settle();
+      final controller = container.read(chatControllerProvider.notifier);
+      await controller.sendMessage('aur ye?'); // after the greeting
+      await controller.sendMessage('Aaj ki kaunsi medicine pending hai?'); // answered on the phone
+      await controller.sendMessage('aur ye?'); // after that answer
+      await controller.sendMessage('aur ye?'); // after Sehat Saathi's answer
+      expect(api.turns.map((t) => t.prescriptionContext), [false, true, false]);
+    });
+
+    test('the retry after an expired session keeps the prescription flag', () async {
+      api.onTurn = (turn) {
+        if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
+        return answerFor('fresh');
+      };
+      final container = makeContainer()..read(chatControllerProvider);
+      await settle();
+      await container.read(chatControllerProvider.notifier).sendMessage('Metformin kab leni hai?');
+      expect(api.turns.map((t) => (t.sessionId, t.prescriptionContext)), [('session-1', true), ('session-2', true)]);
+    });
+  });
 }
