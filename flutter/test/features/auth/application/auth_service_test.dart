@@ -259,6 +259,79 @@ void main() {
     },
   );
 
+  group('profile read again when the app comes back (auth.service.ts:118-127, App.tsx:750-762)', () {
+    test('reads GET /auth/profile and reports the new profile', () async {
+      final setup = TestAuthSetup(
+        (request) => request.path.endsWith('/auth/login')
+            ? jsonReply(200, authJson())
+            : jsonReply(200, {...userJson(), 'fullName': 'Ramesh Kumar', 'district': 'Palwal'}),
+      );
+      await setup.service.login('9876543210', '1234');
+      final reported = <String?>[];
+      setup.service.subscribe((user) => reported.add(user?.fullName));
+
+      final profile = await setup.service.refreshProfile();
+
+      final request = setup.adapter.requests.last;
+      expect(request.method, 'GET');
+      expect(request.path, 'http://test/api/v1/auth/profile');
+      expect(request.headers['Authorization'], 'Bearer access-1');
+      expect(profile?.fullName, 'Ramesh Kumar');
+      expect(setup.service.currentUser?.district, 'Palwal');
+      expect(reported, ['Ramesh Kumar']);
+    });
+
+    test('does nothing when no one is signed in', () async {
+      final setup = TestAuthSetup((_) => jsonReply(200, userJson()));
+      expect(await setup.service.refreshProfile(), isNull);
+      expect(setup.adapter.requests, isEmpty);
+    });
+
+    test('a reply for another patient is dropped', () async {
+      final setup = TestAuthSetup(
+        (request) => request.path.endsWith('/auth/login')
+            ? jsonReply(200, authJson())
+            : jsonReply(200, {...userJson(id: 'user-2'), 'fullName': 'Someone Else'}),
+      );
+      await setup.service.login('9876543210', '1234');
+      final reported = <String?>[];
+      setup.service.subscribe((user) => reported.add(user?.fullName));
+
+      expect(await setup.service.refreshProfile(), isNull);
+      expect(setup.service.currentUser?.fullName, 'Test Patient');
+      expect(reported, isEmpty);
+    });
+
+    test('a reply that arrives after logout is dropped', () async {
+      late final TestAuthSetup setup;
+      setup = TestAuthSetup((request) {
+        if (request.path.endsWith('/auth/profile')) {
+          unawaited(setup.service.logout()); // the patient signs out while the read is on its way
+          return jsonReply(200, {...userJson(), 'fullName': 'Late reply'});
+        }
+        return jsonReply(200, authJson());
+      });
+      await setup.service.login('9876543210', '1234');
+      expect(await setup.service.refreshProfile(), isNull);
+      await settle();
+      expect(setup.service.currentUser, isNull);
+    });
+
+    test('a failure reaches the caller and keeps the profile', () async {
+      final setup = TestAuthSetup(
+        (request) => request.path.endsWith('/auth/login')
+            ? jsonReply(200, authJson())
+            : jsonReply(503, {
+                'error': {'code': 'SERVICE_UNAVAILABLE', 'message': 'down'},
+              }),
+      );
+      await setup.service.login('9876543210', '1234');
+      await expectLater(setup.service.refreshProfile(), throwsA(isA<Exception>()));
+      expect(setup.service.currentUser?.fullName, 'Test Patient');
+      expect(setup.service.isAuthenticated, isTrue);
+    });
+  });
+
   group('medicine alarms when the patient changes (auth.service.ts:134, :164)', () {
     test("logout stops this patient's alarms before the session is revoked", () async {
       final setup = TestAuthSetup((_) => jsonReply(200, authJson()));

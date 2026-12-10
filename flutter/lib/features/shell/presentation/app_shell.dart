@@ -52,7 +52,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   @override
   void initState() {
     super.initState();
-    _lifecycle = AppLifecycleListener(onShow: _checkPrescriptionStatus);
+    _lifecycle = AppLifecycleListener(onShow: _onAppShown);
     ref.listenManual(
       chatControllerProvider.select((chat) => chat.sessionId),
       (_, sessionId) => _onSessionChanged(sessionId),
@@ -88,6 +88,13 @@ class _AppShellState extends ConsumerState<AppShell> {
   static bool get _appVisible {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     return lifecycle == null || lifecycle == AppLifecycleState.resumed || lifecycle == AppLifecycleState.inactive;
+  }
+
+  /// The app came back to the front: check the prescription (App.tsx:729-738) and read the profile again
+  /// (App.tsx:750-762), so a name or area changed elsewhere shows. A failed profile read is ignored.
+  void _onAppShown() {
+    _checkPrescriptionStatus();
+    unawaited(ref.read(authServiceProvider).refreshProfile().then<void>((_) {}, onError: (Object _) {}));
   }
 
   /// A failed check is ignored; the next one tries again (App.tsx:742).

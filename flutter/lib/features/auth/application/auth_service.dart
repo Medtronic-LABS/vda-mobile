@@ -138,6 +138,21 @@ class AuthService {
     return updated;
   }
 
+  /// Reads the patient's profile again from the server (auth.service.ts:118-127); the app does this each time it
+  /// comes back to the front. Only the copy in memory changes, as in the PWA. Returns null, changing nothing, when
+  /// no one is signed in, or when the reply comes after a sign-out or account switch or is for another patient.
+  /// Errors reach the caller.
+  Future<UserProfile?> refreshProfile() async {
+    final user = _currentUser;
+    if (user == null || _token == null) return null;
+    final epoch = _authEpoch;
+    final profile = await _api.getProfile();
+    if (epoch != _authEpoch || _currentUser?.id != user.id || profile.id != user.id) return null;
+    _currentUser = profile;
+    _notify();
+    return profile;
+  }
+
   Future<void> logout() async {
     final epoch = ++_authEpoch;
     final userId = _currentUser?.id;

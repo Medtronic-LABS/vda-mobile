@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
+import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
@@ -254,6 +255,28 @@ void main() {
       setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
       await tester.pump();
       expect(prescriptions.statusChecks, 2);
+    });
+
+    testWidgets('reads the profile again each time the app is shown; a failure is ignored (App.tsx:750-762)', (
+      tester,
+    ) async {
+      await pumpSignedIn(tester);
+      expect(auth.profileRefreshes, 0); // not at sign-in: only after the app was in the background
+      addTearDown(() => setLifecycle(tester, [AppLifecycleState.resumed]));
+
+      setLifecycle(tester, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await tester.pump();
+      expect(auth.profileRefreshes, 0);
+      setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pump();
+      expect(auth.profileRefreshes, 1);
+
+      auth.refreshProfileError = VdaApiError('Profile validation failed with status 503', 503);
+      setLifecycle(tester, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+      setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(auth.profileRefreshes, 2);
+      expect(find.text('सेहत साथी'), findsNWidgets(2)); // still signed in, nothing shown
     });
 
     testWidgets('a health-worker approval shows the green banner and the same chat message', (tester) async {

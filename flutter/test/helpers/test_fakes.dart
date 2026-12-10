@@ -257,6 +257,20 @@ class FakeAuthService extends AuthService {
     return UserProfile.fromJson({...userJson(), ...update.toJson()});
   }
 
+  /// How often the profile was read again (the app came back to the front).
+  int profileRefreshes = 0;
+
+  /// When set, reading the profile again fails with this error.
+  Object? refreshProfileError;
+
+  @override
+  Future<UserProfile?> refreshProfile() async {
+    profileRefreshes++;
+    final error = refreshProfileError;
+    if (error != null) throw error;
+    return null;
+  }
+
   int logouts = 0;
 
   /// When set, logout fails with this error.
