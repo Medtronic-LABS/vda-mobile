@@ -7,6 +7,8 @@ import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
+import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
@@ -27,6 +29,7 @@ class _FixedLanguage extends LanguageController {
 void main() {
   late RecordingChimePlayer chime;
   late FakeAuthService auth;
+  late FakeFacilitiesApi facilities;
   final user = UserProfile.fromJson(userJson());
 
   Future<void> pumpShell(WidgetTester tester, {String lang = 'hi'}) async {
@@ -38,6 +41,7 @@ void main() {
         overrides: [
           chimePlayerProvider.overrideWithValue(chime),
           authServiceProvider.overrideWithValue(auth),
+          facilitiesApiProvider.overrideWithValue(facilities),
           languageProvider.overrideWith(() => _FixedLanguage(lang)),
         ],
         child: MaterialApp(home: AppShell(user: user)),
@@ -48,6 +52,7 @@ void main() {
   setUp(() {
     chime = RecordingChimePlayer();
     auth = FakeAuthService();
+    facilities = FakeFacilitiesApi();
   });
 
   testWidgets('shows the four live tabs with the PWA Hindi labels, chat first', (tester) async {
@@ -120,6 +125,7 @@ void main() {
             prescriptionApiProvider.overrideWithValue(prescriptions),
             prescriptionStatusStoreProvider.overrideWithValue(statusStore),
             reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+            facilitiesApiProvider.overrideWithValue(facilities),
             languageProvider.overrideWith(() => _FixedLanguage(lang)),
           ],
           child: MaterialApp(home: AppShell(user: user)),
@@ -129,6 +135,39 @@ void main() {
     }
 
     Finder banner() => find.byKey(const Key('prescription-status-banner'));
+
+    testWidgets('hospitals and schemes load at sign-in, before their tab is opened (App.tsx:337-342)', (tester) async {
+      facilities.onFacilities = () => const FacilityDirectory(
+        scope: DirectoryScope(state: 'Haryana', district: 'Faridabad'),
+        facilities: [Facility(id: 'bk', name: 'BK Civil Hospital')],
+      );
+      await pumpSignedIn(tester);
+      expect([facilities.facilityCalls, facilities.schemeCalls], [1, 1]);
+
+      await tester.tap(find.byKey(const Key('tab-facilities')));
+      await tester.pumpAndSettle();
+      expect(find.text('BK Civil Hospital'), findsOneWidget);
+      expect(facilities.facilityCalls, 1); // opening the tab does not load again
+    });
+
+    testWidgets('the hospitals tab starts fresh each time it is opened (App.tsx:1455)', (tester) async {
+      await pumpSignedIn(tester);
+      await tester.tap(find.byKey(const Key('tab-facilities')));
+      await tester.pumpAndSettle();
+      expect(find.text('अस्पताल व योजनाएँ'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('directory-schemes')));
+      await tester.enterText(find.byKey(const Key('directory-search')), 'civil');
+      await tester.pumpAndSettle();
+      expect(find.text('पात्रता के लिए आधिकारिक सत्यापन जरूरी है।'), findsOneWidget); // the schemes view
+
+      await tester.tap(find.byKey(const Key('tab-vda')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('directory-search')), findsNothing);
+      await tester.tap(find.byKey(const Key('tab-facilities')));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(find.byKey(const Key('directory-search'))).controller!.text, isEmpty);
+      expect(find.text('पात्रता के लिए आधिकारिक सत्यापन जरूरी है।'), findsNothing); // back on hospitals
+    });
 
     testWidgets('Medicines: the reminder window opens over everything, and X closes it (App.tsx:1378-1391)', (
       tester,

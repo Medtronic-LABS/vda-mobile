@@ -10,12 +10,13 @@ import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
+import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/presentation/facilities_tab.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/reminders/presentation/medicine_reminders_screen.dart';
 import 'package:sehat_saathi/features/reminders/presentation/medicines_tab.dart';
-import 'package:sehat_saathi/features/shell/presentation/tab_placeholder.dart';
 
 /// The bottom tabs that patients can reach today (PWA App.tsx:1488-1573).
 /// The Reports tab exists in the PWA but is switched off by a build flag, so it is not shown here either.
@@ -57,6 +58,9 @@ class _AppShellState extends ConsumerState<AppShell> {
       (_, sessionId) => _onSessionChanged(sessionId),
       fireImmediately: true,
     );
+    // The hospitals and schemes load at sign-in and when the patient's area changes, even while the tab is closed
+    // (App.tsx:337-342). Listening keeps that running.
+    ref.listenManual(patientDirectoryControllerProvider, (_, _) {});
   }
 
   @override
@@ -150,7 +154,8 @@ class _AppShellState extends ConsumerState<AppShell> {
                             children: [
                               ChatScreen(user: widget.user),
                               MedicinesTab(onOpenReminders: _openReminders, onGoToChat: _goToChat),
-                              TabPlaceholder.facilities(hi: hi),
+                              // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1455).
+                              if (_active == AppTab.facilities) const FacilitiesTab() else const SizedBox.shrink(),
                               // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1470).
                               if (_active == AppTab.profile)
                                 ProfileScreen(user: widget.user)

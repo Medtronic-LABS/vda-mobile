@@ -13,6 +13,7 @@ import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/features/auth/application/auth_service.dart';
 import 'package:sehat_saathi/features/auth/data/auth_api.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
+import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
 
 import '../helpers/test_fakes.dart';
 
@@ -77,6 +78,31 @@ void main() {
     },
     skip: skip,
     timeout: const Timeout(Duration(minutes: 5)),
+  );
+
+  test(
+    'live: hospitals and schemes for the patient\'s registered area',
+    () async {
+      final client = ApiClient(_backend);
+      final auth = AuthService(api: AuthApi(client), client: client, storage: MemoryTokenStorage());
+      final directories = FacilitiesApi(client);
+
+      final user = await auth.login(_phone, _mpin);
+      final facilities = await directories.facilities();
+      final schemes = await directories.schemes();
+      // ignore: avoid_print
+      print(
+        'HOSPITALS ok: ${facilities.facilities.length} for ${facilities.scope?.district}, ${facilities.scope?.state} '
+        '(${facilities.facilities.where((f) => f.contactNumber != null).length} with a phone number, '
+        '${facilities.facilities.where((f) => f.pmjayListed).length} PM-JAY)\n'
+        'SCHEMES ok: ${schemes.schemes.length}',
+      );
+      expect(facilities.scope?.district, user.district);
+      expect(facilities.scope?.state, user.state);
+      await auth.logout();
+    },
+    skip: skip,
+    timeout: const Timeout(Duration(minutes: 2)),
   );
 
   // Uses a separate account kept for wrong-PIN tests, so the main test account is never locked

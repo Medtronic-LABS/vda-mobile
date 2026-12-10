@@ -15,6 +15,8 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/chat/data/session_store.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
+import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
+import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
@@ -549,3 +551,25 @@ class FakePrescriptionCamera implements PrescriptionCamera {
 /// The photo shows as [tinyPng] so the review screen can draw it.
 Future<PrescriptionFile> instantPhotoFile(Uint8List photo) async =>
     PrescriptionFile(bytes: tinyPng, name: 'prescription-1700000000000.jpg', mimeType: 'image/jpeg');
+
+/// A hospitals and schemes service with no network: answers from [onFacilities] / [onSchemes] and counts the calls.
+class FakeFacilitiesApi extends FacilitiesApi {
+  FakeFacilitiesApi() : super(ApiClient(''));
+
+  FutureOr<FacilityDirectory> Function() onFacilities = () => const FacilityDirectory();
+  FutureOr<SchemeDirectory> Function() onSchemes = () => const SchemeDirectory();
+  int facilityCalls = 0;
+  int schemeCalls = 0;
+
+  @override
+  Future<FacilityDirectory> facilities() async {
+    facilityCalls++;
+    return onFacilities();
+  }
+
+  @override
+  Future<SchemeDirectory> schemes() async {
+    schemeCalls++;
+    return onSchemes();
+  }
+}
