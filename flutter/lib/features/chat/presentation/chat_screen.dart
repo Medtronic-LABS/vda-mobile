@@ -14,21 +14,28 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/offline_banner.d
 import 'package:sehat_saathi/features/chat/presentation/widgets/prescription_photo_review.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
+import 'package:sehat_saathi/features/chat/presentation/widgets/todays_medicines_card.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/presentation/voice_status_rows.dart';
 
 /// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck,
-/// the prescription photo review over the chat, and the SOS dial over everything.
+/// the prescription photo review over the chat, and the SOS dial over everything. While the active prescription
+/// has reminders, the "Today's medicines" card sits above the messages.
 class ChatScreen extends ConsumerStatefulWidget {
-  const ChatScreen({super.key, required this.user, this.visible = true});
+  const ChatScreen({super.key, required this.user, this.visible = true, this.onOpenMedicineReminders});
 
   final UserProfile user;
 
   /// The chat tab is the one open. The screen is kept while another tab is open, but voice behaves as if it
   /// had closed, as in the PWA, which removes the chat tab (see VoiceController).
   final bool visible;
+
+  /// The "Today's medicines" card's "दवा रिमाइंडर / Manage": opens the reminder window, as the Medicines tab
+  /// does (`onOpenMedicineReminders`, App.tsx:1412).
+  final VoidCallback? onOpenMedicineReminders;
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -37,6 +44,10 @@ class ChatScreen extends ConsumerStatefulWidget {
 class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scroll = ScrollController();
   bool _showSos = false;
+
+  /// Changes each time the chat tab is shown or hidden, so the medicines card starts fresh on each visit, as the
+  /// PWA builds the chat tab again (App.tsx:1394).
+  int _visit = 0;
   late final VoiceController _voice;
 
   @override
@@ -54,7 +65,10 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.visible != oldWidget.visible) _tellVoice();
+    if (widget.visible != oldWidget.visible) {
+      _tellVoice();
+      _visit++;
+    }
   }
 
   /// Providers cannot change while the screen is being built, so voice hears about it just after.
@@ -95,6 +109,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final camera = ref.watch(prescriptionPhotoControllerProvider);
     final photos = ref.read(prescriptionPhotoControllerProvider.notifier);
     final voice = ref.watch(voiceControllerProvider);
+    final medicines = ref.watch(medicineRemindersControllerProvider.select((state) => state.snapshot));
+    final reminders = ref.read(medicineRemindersControllerProvider.notifier);
     ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
     ref.listen(voiceControllerProvider.select((voice) => voice.phase), (_, _) => _scrollToBottom());
     ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
@@ -102,6 +118,16 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final wide = MediaQuery.sizeOf(context).width >= 640;
     final emergency = chat.emergency;
     final items = <Widget>[
+      // Only prescription-confirmed reminders saved on this phone appear here (VdaTab.tsx:638-639).
+      if (TodaysMedicinesCard.remindersOf(medicines).isNotEmpty)
+        TodaysMedicinesCard(
+          key: ValueKey('todays-medicines-$_visit'),
+          snapshot: medicines,
+          lang: lang,
+          onManage: () => widget.onOpenMedicineReminders?.call(),
+          onRecord: reminders.recordAdherence,
+          onSnooze: reminders.snooze,
+        ),
       for (final message in chat.messages)
         MessageBubble(
           key: ValueKey(message.id),

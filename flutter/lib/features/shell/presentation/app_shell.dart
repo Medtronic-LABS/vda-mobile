@@ -152,7 +152,11 @@ class _AppShellState extends ConsumerState<AppShell> {
                           child: IndexedStack(
                             index: _active.index,
                             children: [
-                              ChatScreen(user: widget.user, visible: _active == AppTab.vda),
+                              ChatScreen(
+                                user: widget.user,
+                                visible: _active == AppTab.vda,
+                                onOpenMedicineReminders: _openReminders,
+                              ),
                               MedicinesTab(onOpenReminders: _openReminders, onGoToChat: _goToChat),
                               // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1455).
                               if (_active == AppTab.facilities) const FacilitiesTab() else const SizedBox.shrink(),
