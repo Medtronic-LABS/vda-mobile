@@ -17,10 +17,15 @@ class MessageBubble extends StatelessWidget {
     this.onReadAloud,
     this.isSpeaking = false,
     this.below,
+    this.shortText,
   });
 
   final ChatMessage message;
   final String lang;
+
+  /// Said instead of the reply's own text and sections, when the card [below] already gives the answer in full (the
+  /// backend's list of hospitals over our card with the same centres: 21 Dec review). Not in the PWA.
+  final String? shortText;
 
   /// "सुनें": reads the message aloud, or stops it while [isSpeaking] (VdaTab.tsx:745-757).
   final VoidCallback? onReadAloud;
@@ -91,8 +96,9 @@ class MessageBubble extends StatelessWidget {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   if (message.attachment case final attachment?) _AttachmentPreview(attachment: attachment),
-                  Text(message.textFor(lang), style: textStyle),
-                  for (final section in message.sections) _SectionBlock(section: section, textStyle: textStyle),
+                  Text(shortText ?? message.textFor(lang), style: textStyle),
+                  if (shortText == null)
+                    for (final section in message.sections) _SectionBlock(section: section, textStyle: textStyle),
                   if (!isUser)
                     Container(
                       margin: const EdgeInsets.only(top: 8),

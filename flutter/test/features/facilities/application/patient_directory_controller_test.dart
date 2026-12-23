@@ -6,6 +6,7 @@ import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 
 import '../../../helpers/test_fakes.dart';
@@ -25,6 +26,7 @@ class _Auth extends AuthController {
 
 void main() {
   late FakeFacilitiesApi api;
+  late FakeDeviceLocation location;
   final user = UserProfile.fromJson(userJson());
 
   FacilityDirectory directory(String district, List<String> names) => FacilityDirectory(
@@ -37,6 +39,7 @@ void main() {
       overrides: [
         authControllerProvider.overrideWith(() => _Auth(user)),
         facilitiesApiProvider.overrideWithValue(api),
+        deviceLocationProvider.overrideWithValue(location),
         languageProvider.overrideWith(() => FixedLanguageController(lang)),
       ],
     );
@@ -49,6 +52,7 @@ void main() {
   PatientDirectoryState read(ProviderContainer container) => container.read(patientDirectoryControllerProvider);
 
   setUp(() {
+    location = FakeDeviceLocation();
     api = FakeFacilitiesApi();
     api.onFacilities = () => directory('Faridabad', ['BK Civil Hospital']);
     api.onSchemes = () => const SchemeDirectory(
@@ -170,5 +174,80 @@ void main() {
     expect(state.scope, isNull);
     await container.read(patientDirectoryControllerProvider.notifier).load(force: true);
     expect(api.facilityCalls, 1);
+  });
+
+  group('not in the PWA: nearest first from the phone', () {
+    const near = RoundedPosition(28.222, 77.449);
+
+    setUp(() {
+      api.onFacilities = () => FacilityDirectory(
+        scope: const DirectoryScope(state: 'Haryana', district: 'Faridabad'),
+        facilities: const [Facility(id: 'mohna', name: 'PHC Mohna', distanceKm: 0.8)],
+        nearest: api.sentNear.last != null,
+      );
+    });
+
+    test(
+      'at sign-in: the list for the registered area; the phone\'s position, once found, loads it nearest first',
+      () async {
+        location.position = near;
+        final container = makeContainer();
+        await settle();
+        // The list itself never asks for the location: the app does that when it opens (DirectionsController).
+        expect(location.asks, isEmpty);
+        expect(api.sentNear, [null]);
+
+        await container.read(patientDirectoryControllerProvider.notifier).useNear(near);
+        expect(api.sentNear, [null, near]);
+        expect(read(container).nearYou, isTrue);
+        expect(read(container).facilities.single.distanceKm, 0.8);
+      },
+    );
+
+    test('without a position nothing changes: one load, the registered area', () async {
+      final container = makeContainer();
+      await settle();
+
+      expect(api.sentNear, [null]);
+      expect(read(container).nearYou, isFalse);
+      expect(read(container).status, DirectoryStatus.ready);
+    });
+
+    test('the same position does not load again; a new one does', () async {
+      final container = makeContainer();
+      await settle();
+      final controller = container.read(patientDirectoryControllerProvider.notifier);
+
+      await controller.useNear(near);
+      await controller.useNear(near);
+      expect(api.facilityCalls, 2); // same position: no new load
+
+      await controller.useNear(const RoundedPosition(28.274, 77.263));
+      expect(api.sentNear.last, const RoundedPosition(28.274, 77.263));
+    });
+
+    test('not in the PWA: the newest load is shown, not the last to finish (the position\'s list wins)', () async {
+      final slow = Completer<FacilityDirectory>();
+      api.onFacilities = () => api.sentNear.last == null
+          ? slow.future
+          : const FacilityDirectory(
+              scope: DirectoryScope(state: 'Haryana', district: 'Faridabad'),
+              facilities: [Facility(id: 'mohna', name: 'PHC Mohna', distanceKm: 0.8)],
+              nearest: true,
+            );
+      final container = makeContainer();
+      await settle(); // the sign-in load waits
+      await container.read(patientDirectoryControllerProvider.notifier).useNear(near);
+      expect(read(container).nearYou, isTrue);
+
+      slow.complete(
+        const FacilityDirectory(
+          facilities: [Facility(id: 'all', name: 'All')],
+        ),
+      );
+      await settle();
+      expect(read(container).nearYou, isTrue);
+      expect(read(container).facilities.single.id, 'mohna');
+    });
   });
 }

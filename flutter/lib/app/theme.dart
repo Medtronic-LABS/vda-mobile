@@ -50,6 +50,11 @@ class VdaColors {
   static const orange400 = Color(0xFFFB923C);
   static const indigo300 = Color(0xFFA5B4FC);
   static const red200 = Color(0xFFFECACA);
+
+  // NEW DESIGN (the kinds of health centre: one colour each, see care_kind.dart).
+  static const sky400 = Color(0xFF38BDF8);
+  static const violet400 = Color(0xFFA78BFA);
+  static const pink400 = Color(0xFFF472B6);
 }
 
 /// Tailwind `font-mono` (used for the phone number, PIN and splash text).

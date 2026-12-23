@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
@@ -6,6 +8,7 @@ import 'package:sehat_saathi/core/network/network_status.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/auto_voice_controller.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
+import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/chat_header.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/chat_input_bar.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/emergency_card.dart';
@@ -15,6 +18,12 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/prescription_pho
 import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/todays_medicines_card.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
+import 'package:sehat_saathi/features/directions/application/place_reply.dart';
+import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
+import 'package:sehat_saathi/features/directions/presentation/widgets/nearest_centre_card.dart';
+import 'package:sehat_saathi/features/facilities/presentation/widgets/centre_actions.dart';
+import 'package:sehat_saathi/features/facilities/presentation/widgets/service_answer_card.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
@@ -87,16 +96,96 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.dispose();
   }
 
-  /// Keep the newest message in view, as the PWA does on every change (VdaTab.tsx:113-117).
+  /// Keep the newest message in view, as the PWA does on every change (VdaTab.tsx:113-117). The list builds its rows
+  /// as they come into view, so its end is only an estimate until it has laid them out on the way: when the end moved
+  /// meanwhile (a tall card under the newest reply), it goes on, a few times at most. Only the newest call scrolls:
+  /// several in one frame would stop each other.
   void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!_scroll.hasClients) return;
-      _scroll.animateTo(
-        _scroll.position.maxScrollExtent,
-        duration: const Duration(milliseconds: 250),
-        curve: Curves.easeOut,
-      );
+    final call = ++_scrollCall;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      for (var step = 0; step < 3; step++) {
+        if (call != _scrollCall || !mounted || !_scroll.hasClients) return;
+        final position = _scroll.position;
+        if ((position.maxScrollExtent - position.pixels).abs() <= 1) return;
+        await _scroll.animateTo(
+          position.maxScrollExtent,
+          duration: const Duration(milliseconds: 250),
+          curve: Curves.easeOut,
+        );
+      }
     });
+  }
+
+  int _scrollCall = 0;
+
+  /// A card under the newest message grew once its data came (the way to the nearest centre, "Call 108"): keep it in
+  /// view, as a new message is. Not when the patient scrolled up to read: then the list stays where they are.
+  bool _followGrowth(SizeChangedLayoutNotification _) {
+    if (_scroll.hasClients && _scroll.position.maxScrollExtent - _scroll.position.pixels < _followWithin) {
+      _scrollToBottom();
+    }
+    return true;
+  }
+
+  static const _followWithin = 600.0;
+
+  /// The hospital card under a Sehat Saathi reply (not in the PWA), from the rule the voice uses too
+  /// ([placeReplyFor]): the centres with a service the patient asked for, a centre they named, or the nearest one the
+  /// reply sends them to, each with "Call" and "Show way". Not under an emergency reply: the emergency card has its own.
+  Widget? _directionsFor(ChatMessage message, PlaceReply? reply, String lang) {
+    final key = ValueKey('directions-${message.id}');
+    final card = switch (reply) {
+      ServicePlace(:final serviceId) => ServiceAnswerCard(key: key, serviceId: serviceId),
+      NamedPlace(:final centre) => NearestCentreHero(
+        key: key,
+        centre: centre,
+        hi: lang == 'hi',
+        title: namedCentreTitle(hi: lang == 'hi'),
+      ),
+      NearestPlace(:final need) => NearestCentreCard(key: key, need: need),
+      null => null,
+    };
+    return card == null ? null : SizeChangedLayoutNotifier(child: card);
+  }
+
+  Widget _bubble(
+    ChatMessage message,
+    int index,
+    List<ChatMessage> messages,
+    String lang,
+    VoiceState voice,
+    DirectionsState directions,
+  ) {
+    final chat = ref.read(chatControllerProvider);
+    final emergency = chat.emergency;
+    if (message.isUser && emergency?.messageId == message.id) {
+      return MessageBubble(
+        key: ValueKey(message.id),
+        message: message,
+        lang: lang,
+        isSpeaking: voice.speakingMessageId == message.id,
+        onReadAloud: () => _voice.readAloud(message),
+        below: EmergencyCard(
+          facilities: emergency!.facilities,
+          lang: lang,
+          onBack: ref.read(chatControllerProvider.notifier).dismissEmergency,
+          directions: const SizeChangedLayoutNotifier(child: NearestCentreCard(need: DirectionsNeed.emergency)),
+        ),
+      );
+    }
+    final question = index > 0 ? messages[index - 1] : null;
+    final reply = placeReplyFor(message, question, nearby: directions.nearby, village: directions.village);
+    final below = _directionsFor(message, reply, lang);
+    // "सुनें" says what the bubble and the card show (VoiceController.readAloud).
+    return MessageBubble(
+      key: ValueKey(message.id),
+      message: message,
+      lang: lang,
+      isSpeaking: voice.speakingMessageId == message.id,
+      onReadAloud: () => _voice.readAloud(message),
+      below: below,
+      shortText: below != null && isPlaceList(message) ? placeListLine(lang, named: reply is NamedPlace) : null,
+    );
   }
 
   @override
@@ -109,6 +198,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final camera = ref.watch(prescriptionPhotoControllerProvider);
     final photos = ref.read(prescriptionPhotoControllerProvider.notifier);
     final voice = ref.watch(voiceControllerProvider);
+    final directions = ref.watch(directionsControllerProvider);
     final medicines = ref.watch(medicineRemindersControllerProvider.select((state) => state.snapshot));
     final reminders = ref.read(medicineRemindersControllerProvider.notifier);
     ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
@@ -116,7 +206,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
 
     final wide = MediaQuery.sizeOf(context).width >= 640;
-    final emergency = chat.emergency;
     final items = <Widget>[
       // Only prescription-confirmed reminders saved on this phone appear here (VdaTab.tsx:638-639).
       if (TodaysMedicinesCard.remindersOf(medicines).isNotEmpty)
@@ -128,17 +217,8 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
           onRecord: reminders.recordAdherence,
           onSnooze: reminders.snooze,
         ),
-      for (final message in chat.messages)
-        MessageBubble(
-          key: ValueKey(message.id),
-          message: message,
-          lang: lang,
-          isSpeaking: voice.speakingMessageId == message.id,
-          onReadAloud: () => _voice.readAloud(message),
-          below: message.isUser && emergency?.messageId == message.id
-              ? EmergencyCard(facilities: emergency!.facilities, lang: lang, onBack: controller.dismissEmergency)
-              : null,
-        ),
+      for (final (index, message) in chat.messages.indexed)
+        _bubble(message, index, chat.messages, lang, voice, directions),
       if (network != NetworkState.online) OfflineBanner(state: network, lang: lang),
       ...voiceStatusRows(voice, lang, onCancelRecording: _voice.cancelRecording),
       if (chat.isProcessing) ProcessingIndicator(lang: lang),
@@ -158,12 +238,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 onOpenSos: () => setState(() => _showSos = !_showSos),
               ),
               Expanded(
-                child: ListView.separated(
-                  controller: _scroll,
-                  padding: EdgeInsets.symmetric(horizontal: wide ? 16 : 14, vertical: 14),
-                  itemCount: items.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 14), // space-y-3.5
-                  itemBuilder: (_, index) => items[index],
+                child: NotificationListener<SizeChangedLayoutNotification>(
+                  onNotification: _followGrowth,
+                  child: ListView.separated(
+                    controller: _scroll,
+                    padding: EdgeInsets.symmetric(horizontal: wide ? 16 : 14, vertical: 14),
+                    itemCount: items.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 14), // space-y-3.5
+                    itemBuilder: (_, index) => items[index],
+                  ),
                 ),
               ),
               ChatInputBar(

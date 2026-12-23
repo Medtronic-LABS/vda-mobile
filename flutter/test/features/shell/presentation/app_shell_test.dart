@@ -8,7 +8,9 @@ import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
@@ -18,6 +20,7 @@ import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 
 import '../../../helpers/test_fakes.dart';
+import '../../directions/directions_samples.dart';
 
 class _FixedLanguage extends LanguageController {
   _FixedLanguage(this.initial);
@@ -33,6 +36,8 @@ void main() {
   late FakeAuthService auth;
   late FakeFacilitiesApi facilities;
   late FakeVoiceRecorder recorder;
+  late FakeDeviceLocation location;
+  late FakeDirectionsApi directions;
   final user = UserProfile.fromJson(userJson());
 
   Future<void> pumpShell(WidgetTester tester, {String lang = 'hi'}) async {
@@ -45,6 +50,8 @@ void main() {
           chimePlayerProvider.overrideWithValue(chime),
           authServiceProvider.overrideWithValue(auth),
           facilitiesApiProvider.overrideWithValue(facilities),
+          deviceLocationProvider.overrideWithValue(location),
+          directionsApiProvider.overrideWithValue(directions),
           voiceRecorderProvider.overrideWithValue(recorder),
           languageProvider.overrideWith(() => _FixedLanguage(lang)),
         ],
@@ -58,6 +65,8 @@ void main() {
     auth = FakeAuthService();
     facilities = FakeFacilitiesApi();
     recorder = FakeVoiceRecorder();
+    location = FakeDeviceLocation();
+    directions = FakeDirectionsApi();
   });
 
   testWidgets('shows the four live tabs with the PWA Hindi labels, chat first', (tester) async {
@@ -146,6 +155,8 @@ void main() {
             prescriptionStatusStoreProvider.overrideWithValue(statusStore),
             reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
             facilitiesApiProvider.overrideWithValue(facilities),
+            deviceLocationProvider.overrideWithValue(location),
+            directionsApiProvider.overrideWithValue(directions),
             languageProvider.overrideWith(() => _FixedLanguage(lang)),
           ],
           child: MaterialApp(home: AppShell(user: user)),
@@ -168,6 +179,38 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('BK Civil Hospital'), findsOneWidget);
       expect(facilities.facilityCalls, 1); // opening the tab does not load again
+    });
+
+    testWidgets('not in the PWA: the app asks for the location when it opens, once, and looks again when shown', (
+      tester,
+    ) async {
+      location.onAllow = harphalaPhone; // the patient taps "Allow"
+      directions.onLocate = (_) => harphala;
+      await pumpSignedIn(tester);
+      expect(location.asks.where((ask) => ask), hasLength(1));
+      expect(directions.located, contains(harphalaPhone));
+      expect(facilities.sentNear, contains(harphalaPhone)); // the hospital list nearest first
+
+      await tester.tap(find.byKey(const Key('tab-facilities')));
+      await tester.pumpAndSettle();
+      expect(location.asks.where((ask) => ask), hasLength(1)); // the tab does not ask again
+      expect(find.text('हरफला से दूरी (आपकी लोकेशन)'), findsOneWidget);
+
+      // Back from the phone's settings, or after a while: where the phone is now, without asking.
+      final looks = location.asks.length;
+      for (final state in [
+        AppLifecycleState.inactive,
+        AppLifecycleState.hidden,
+        AppLifecycleState.paused,
+        AppLifecycleState.hidden,
+        AppLifecycleState.inactive,
+        AppLifecycleState.resumed,
+      ]) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+      await tester.pumpAndSettle();
+      expect(location.asks.length, looks + 1);
+      expect(location.asks.last, isFalse);
     });
 
     testWidgets('the hospitals tab starts fresh each time it is opened (App.tsx:1455)', (tester) async {

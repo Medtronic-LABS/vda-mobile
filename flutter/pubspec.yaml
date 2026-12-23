@@ -52,6 +52,8 @@ dependencies:
   flutter_timezone: ^5.1.1
   record: ^7.2.0
   path_provider: ^2.1.6
+  geolocator: ^14.0.1
+  google_maps_flutter: ^2.20.1
 
 dev_dependencies:
   flutter_test:

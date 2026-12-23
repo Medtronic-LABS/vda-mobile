@@ -4,17 +4,19 @@ import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:url_launcher/url_launcher.dart';
 
-/// The government teleconsultation site the PWA opens (api.ts:37).
-const esanjeevaniUrl = 'https://esanjeevani.mohfw.gov.in/#/patient/signin';
-
 /// The red emergency card under the patient's message that caused an escalation, copied from the PWA
-/// (EmergencyFallbackCard.tsx). It does not connect to or wait for a clinician.
+/// (EmergencyFallbackCard.tsx). It does not connect to or wait for a clinician. No teleconsultation button: the client
+/// removed eSanjeevani from emergencies (questionnaire Q17: call an ambulance or go to hospital).
 class EmergencyCard extends StatefulWidget {
-  const EmergencyCard({super.key, required this.facilities, required this.lang, required this.onBack});
+  const EmergencyCard({super.key, required this.facilities, required this.lang, required this.onBack, this.directions});
 
   final List<ClinicalReviewFacility> facilities;
   final String lang;
   final VoidCallback onBack;
+
+  /// The nearest government hospital from the patient's village, with its distance and the way (not in the
+  /// PWA). Shown first in the hospitals part; 108 stays the first button.
+  final Widget? directions;
 
   @override
   State<EmergencyCard> createState() => _EmergencyCardState();
@@ -23,19 +25,8 @@ class EmergencyCard extends StatefulWidget {
 class _EmergencyCardState extends State<EmergencyCard> {
   final _hospitalsKey = GlobalKey();
   bool _showAll = false;
-  String _error = '';
 
   String _label(String hi, String en) => widget.lang == 'hi' ? hi : en;
-
-  Future<void> _openTeleconsultation() async {
-    setState(() => _error = '');
-    try {
-      final opened = await launchUrl(Uri.parse(esanjeevaniUrl), mode: LaunchMode.externalApplication);
-      if (!opened) throw StateError('not opened');
-    } catch (_) {
-      if (mounted) setState(() => _error = _label('eSanjeevani खोलने में समस्या हुई।', 'Unable to open eSanjeevani.'));
-    }
-  }
 
   void _scrollToHospitals() {
     final context = _hospitalsKey.currentContext;
@@ -142,16 +133,6 @@ class _EmergencyCardState extends State<EmergencyCard> {
                   onTap: _scrollToHospitals,
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _ActionButton(
-                  icon: LucideIcons.externalLink,
-                  label: 'eSanjeevani',
-                  background: Colors.white,
-                  foreground: VdaColors.slate900,
-                  onTap: _openTeleconsultation,
-                ),
-              ),
             ],
           ),
           Container(
@@ -169,7 +150,9 @@ class _EmergencyCardState extends State<EmergencyCard> {
                   style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: VdaColors.red100),
                 ),
                 const SizedBox(height: 8),
-                if (widget.facilities.isEmpty)
+                if (widget.directions case final directions?) ...[directions, const SizedBox(height: 8)],
+                // With the way to the nearest government hospital above, "no hospital found" would contradict it.
+                if (widget.facilities.isEmpty && widget.directions == null)
                   Text(
                     _label(
                       'इस जगह के लिए कोई उपयुक्त अस्पताल नहीं मिला। 108 पर कॉल करें या नजदीकी बड़े अस्पताल जाएं।',
@@ -197,25 +180,13 @@ class _EmergencyCardState extends State<EmergencyCard> {
               ],
             ),
           ),
-          if (_error.isNotEmpty)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(top: 12),
-              padding: const EdgeInsets.all(8),
-              decoration: BoxDecoration(
-                color: VdaColors.red950,
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: VdaColors.red300.withValues(alpha: 0.4)),
-              ),
-              child: Text(_error, style: const TextStyle(fontSize: 12, color: VdaColors.red50)),
-            ),
         ],
       ),
     );
   }
 }
 
-/// One of the three action buttons (min height 44, as in the PWA).
+/// One of the two action buttons (min height 44, as in the PWA).
 class _ActionButton extends StatelessWidget {
   const _ActionButton({
     required this.icon,

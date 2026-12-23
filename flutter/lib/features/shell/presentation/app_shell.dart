@@ -10,7 +10,9 @@ import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/application/service_selection.dart';
 import 'package:sehat_saathi/features/facilities/presentation/facilities_tab.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
@@ -61,6 +63,13 @@ class _AppShellState extends ConsumerState<AppShell> {
     // The hospitals and schemes load at sign-in and when the patient's area changes, even while the tab is closed
     // (App.tsx:337-342). Listening keeps that running.
     ref.listenManual(patientDirectoryControllerProvider, (_, _) {});
+    // "See all on the map" under a chat reply: the Hospitals tab, on the service the patient asked for.
+    ref.listenManual(openHospitalsProvider, (_, _) => _select(AppTab.facilities));
+    // Not in the PWA: the phone's location when the app opens, like other apps (21 Dec 2026, Harish), for the
+    // nearest hospitals everywhere: the chat's cards and the Hospitals tab. Android asks "allow location?" once.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(ref.read(directionsControllerProvider.notifier).locate(ask: true));
+    });
   }
 
   @override
@@ -94,6 +103,8 @@ class _AppShellState extends ConsumerState<AppShell> {
   /// (App.tsx:750-762), so a name or area changed elsewhere shows. A failed profile read is ignored.
   void _onAppShown() {
     _checkPrescriptionStatus();
+    // Back from the phone's settings (location turned on, say), or after a while: where the phone is now.
+    unawaited(ref.read(directionsControllerProvider.notifier).locate());
     unawaited(ref.read(authServiceProvider).refreshProfile().then<void>((_) {}, onError: (Object _) {}));
   }
 

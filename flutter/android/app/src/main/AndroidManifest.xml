@@ -3,6 +3,11 @@
     <!-- Same app permissions as the PWA (vda-mobile AndroidManifest.xml:42-49). -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+    <!-- Nearest hospitals first (not in the PWA), asked for when the Hospitals tab opens. Android lets the patient
+         choose precise or approximate; the app sends only a position rounded to about 100 m, to find the village.
+         No background location. -->
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <!-- Voice questions: the microphone (asked for at the first tap on the mic). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
@@ -22,6 +27,12 @@
         android:allowBackup="false"
         android:fullBackupContent="@xml/vda_backup_rules"
         android:dataExtractionRules="@xml/vda_data_extraction_rules">
+        <!-- Google Maps (Maps SDK for Android), to show our own facility list on a map. The key is filled in at
+             build time from android/local.properties, which is not in git. The app never asks Google to search
+             for places or routes: the route opens in the patient's own Google Maps app. -->
+        <meta-data
+            android:name="com.google.android.geo.API_KEY"
+            android:value="${MAPS_API_KEY}"/>
         <activity
             android:name=".MainActivity"
             android:exported="true"

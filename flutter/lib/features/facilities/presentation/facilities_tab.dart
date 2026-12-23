@@ -7,10 +7,22 @@ import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/core/widgets/input_box.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
+import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
+import 'package:sehat_saathi/features/directions/domain/directions_rules.dart';
+import 'package:sehat_saathi/features/directions/presentation/widgets/care_kind.dart';
+import 'package:sehat_saathi/features/directions/presentation/widgets/listen_button.dart';
+import 'package:sehat_saathi/features/directions/presentation/widgets/nearest_centres_section.dart';
+import 'package:sehat_saathi/features/directions/presentation/widgets/village_bar.dart';
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
+import 'package:sehat_saathi/features/facilities/application/service_selection.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_rules.dart';
 import 'package:sehat_saathi/features/facilities/presentation/facilities_texts.dart';
+import 'package:sehat_saathi/features/facilities/presentation/widgets/centre_actions.dart';
+import 'package:sehat_saathi/features/facilities/presentation/widgets/service_finder.dart';
+import 'package:sehat_saathi/features/facilities/presentation/widgets/service_map.dart';
+import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 /// Opens a `tel:` number in the phone app, or a web page in the browser (the PWA's links). Tests replace it.
@@ -46,16 +58,41 @@ class _FacilitiesTabState extends ConsumerState<FacilitiesTab> {
   @override
   void initState() {
     super.initState();
-    // Opening the tab loads only if nothing was asked for this patient yet (App.tsx:231-235).
-    Future.microtask(() {
-      if (mounted) return ref.read(patientDirectoryControllerProvider.notifier).load();
+    // Opening the tab loads only if nothing was asked for this patient yet (App.tsx:231-235). Not in the PWA: the
+    // phone's location, asked for when the app opened (AppShell); asked here only if it was not asked yet.
+    Future.microtask(() async {
+      if (!mounted) return;
+      await ref.read(patientDirectoryControllerProvider.notifier).load();
+      if (mounted) await ref.read(directionsControllerProvider.notifier).locate(ask: true);
     });
+  }
+
+  ProviderContainer? _container;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _container = ProviderScope.containerOf(context, listen: false);
   }
 
   @override
   void dispose() {
     _search.dispose();
     _searchFocus.dispose();
+    // Leaving the tab stops a card's "सुनें", after the frame: providers cannot change while widgets are removed.
+    final container = _container;
+    if (container != null) {
+      Future.microtask(() {
+        try {
+          final id = container.read(voiceControllerProvider).speakingMessageId;
+          if (id != null && id.startsWith(placeSpeechId(''))) {
+            container.read(voiceControllerProvider.notifier).stopText(id);
+          }
+        } on Object {
+          // The app is closing: there is nothing left to stop.
+        }
+      });
+    }
     super.dispose();
   }
 
@@ -75,6 +112,9 @@ class _FacilitiesTabState extends ConsumerState<FacilitiesTab> {
     final hi = identical(text, FacilitiesTexts.hindi);
     final directory = ref.watch(patientDirectoryControllerProvider);
     final scope = directory.scope;
+    // From a village (chosen, or where the phone is) the village bar says so; "nearest to your location" is only for
+    // straight-line distances from the phone.
+    final fromPhone = directory.nearYou && ref.watch(directionsControllerProvider.select((d) => d.village == null));
 
     final List<Widget> content;
     switch (directory.status) {
@@ -85,10 +125,66 @@ class _FacilitiesTabState extends ConsumerState<FacilitiesTab> {
       case DirectoryStatus.error:
         content = [_ErrorCard(message: directory.error ?? '', retry: text.retry, onRetry: _retry)];
       case DirectoryStatus.ready when _segment == _Segment.facilities:
-        final facilities = searchFacilities(directory.facilities, _search.text);
+        // Not in the PWA: government hospitals only unless the patient asks for private ones too, nearest first
+        // once their village is known, each with its distance and "रास्ता देखें".
+        final directions = ref.watch(directionsControllerProvider);
+        final trips = directions.trips;
+        CentreTrip? tripOf(Facility facility) => trips.find(id: facility.id, name: facility.name);
+        // Once the village is known, only centres we have the road route to (17 Dec, Harish): the others come back
+        // when their route is ready.
+        final matching = [
+          for (final facility in searchFacilities(directory.facilities, _search.text))
+            if (directions.village == null || (tripOf(facility)?.routed ?? false)) facility,
+        ];
+        final privateCount = matching.where((facility) => ownershipRank(facility) == 2).length;
+        final searching = _search.text.trim().isNotEmpty;
+        // "Find a service": once the village is known, the patient picks what they need and sees the centres that
+        // offer it on a map and a list, instead of every hospital. Not while searching by name.
+        // Picked here, or from "see all on the map" under a chat reply.
+        final service = searching ? null : directions.catalogue.byId(ref.watch(selectedServiceProvider))?.id;
+        final finder = directions.village == null || directions.catalogue.isEmpty || searching
+            ? null
+            : ServiceFinder(
+                catalogue: directions.catalogue,
+                selected: service,
+                onSelect: (id) {
+                  ref.read(chimePlayerProvider).play('start');
+                  ref.read(selectedServiceProvider.notifier).select(id);
+                },
+                centres: directions.nearby,
+                start: directions.villagePoint,
+                hi: hi,
+                onOpen: _open,
+                mapBuilder: ref.watch(serviceMapBuilderProvider),
+                now: ref.watch(clockProvider),
+              );
+        if (service != null) {
+          content = [HospitalsVillageBar(privateCount: 0, searching: true, afterVillage: finder)];
+          break;
+        }
+        // The nearest centres are shown above the list (HospitalsVillageBar): not again in it, under another
+        // spelling ("PHC Mohna" and "P.H.C. Mohna").
+        final shownAbove = directions.village != null && !searching
+            ? {
+                ...directions.homeCentres,
+                for (final centre in NearestCentresSection.pick(
+                  directions.nearby,
+                  exclude: directions.homeCentres.toSet(),
+                ))
+                  centre.id,
+              }
+            : const <String>{};
+        final facilities = nearestFirst([
+          for (final facility in matching)
+            if ((directions.includePrivate || ownershipRank(facility) != 2) &&
+                !shownAbove.contains(tripOf(facility)?.id))
+              facility,
+        ], tripOf);
         content = [
+          HospitalsVillageBar(privateCount: privateCount, searching: searching, afterVillage: finder),
           if (facilities.isEmpty) Text(text.emptyFacilities, style: _textSm.copyWith(color: VdaColors.slate400)),
-          for (final facility in facilities) _FacilityCard(facility: facility, text: text, hi: hi, onOpen: _open),
+          for (final facility in facilities)
+            _FacilityRow(facility: facility, text: text, hi: hi, trip: tripOf(facility)),
         ];
       case DirectoryStatus.ready:
         final schemes = searchSchemes(directory.schemes, _search.text);
@@ -120,7 +216,8 @@ class _FacilitiesTabState extends ConsumerState<FacilitiesTab> {
                 ),
                 if (scope != null)
                   Text(
-                    '${scope.district}, ${scope.state}',
+                    '${scope.district}, ${scope.state}${fromPhone ? ' · ${text.nearYou}' : ''}',
+                    key: const Key('directory-scope'),
                     style: const TextStyle(fontSize: 11, height: 1.5, color: VdaColors.slate400),
                   ),
               ],
@@ -300,80 +397,45 @@ class _ErrorCard extends StatelessWidget {
   }
 }
 
-/// A hospital (:106-116): name, tags, address, and "कॉल करें" when it has a number.
-class _FacilityCard extends StatelessWidget {
-  const _FacilityCard({required this.facility, required this.text, required this.hi, required this.onOpen});
+/// A hospital of the district list, in the same row as the centres above it (21 Dec review: one look): the name, the
+/// distance (by road from the village, or straight from the phone) and kind, "आयुष्मान कार्ड से इलाज" when it is on
+/// the PM-JAY list, and round "Call" and "Way" (Google Maps) buttons.
+class _FacilityRow extends ConsumerWidget {
+  const _FacilityRow({required this.facility, required this.text, required this.hi, this.trip});
 
   final Facility facility;
   final FacilitiesTexts text;
   final bool hi;
-  final void Function(Uri uri) onOpen;
+
+  /// The road trip from the patient's village, when the centre is near it.
+  final CentreTrip? trip;
 
   @override
-  Widget build(BuildContext context) {
-    final type = facility.facilityType;
+  Widget build(BuildContext context, WidgetRef ref) {
+    final trip = this.trip;
     final contact = facility.contactNumber;
-    final address = [
-      facility.address,
-      facility.city,
-      facility.district,
-      facility.state,
-    ].where((part) => part != null && part.isNotEmpty).join(', ');
-    return _Card(
+    final kind = CareKind.of(level: trip?.level ?? '', government: ownershipRank(facility) != 2, name: facility.name);
+    // Our own name when the centre is on our list, as in the rows above it ("Sub-Divisional Hospital Ballabgarh", "मोहना
+    // प्राथमिक स्वास्थ्य केंद्र"), not the district list's spelling ("SUB DIVISINAL HOSPITAL BALLABGARH", "P.H.C. Mohna").
+    final name = trip != null ? trip.label(hi: hi) : facility.name;
+    final straightKm = facility.distanceKm;
+    final kindName = kind.label(hi: hi);
+    return HospitalRow(
       key: Key('facility-${facility.id}'),
-      children: [
-        Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              facility.name,
-              style: _textSm.copyWith(fontWeight: FontWeight.w700, color: Colors.white),
-            ),
-            const SizedBox(height: 4),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: [
-                // The tag is shown only when the server sent a facility type, even for a GOVERNMENT row (:110).
-                if (type != null && type.isNotEmpty)
-                  _Tag(
-                    label: ownershipLabel(facility, hi: hi) ?? '',
-                    size: 10,
-                    background: VdaColors.slate800,
-                    color: VdaColors.slate300,
-                  ),
-                if (facility.pmjayListed)
-                  _Tag(
-                    label: text.pmjay,
-                    size: 10,
-                    background: VdaColors.emerald500.withValues(alpha: 0.1),
-                    color: VdaColors.emerald300,
-                  ),
-              ],
-            ),
-          ],
-        ),
-        if (address.isEmpty)
-          const SizedBox.shrink()
-        else
-          Text(address, style: _textXs.copyWith(color: VdaColors.slate300)),
-        if (contact != null && contact.isNotEmpty)
-          Align(
-            alignment: Alignment.centerLeft,
-            child: _Chip(
-              key: Key('facility-call-${facility.id}'),
-              icon: LucideIcons.phone,
-              iconColor: VdaColors.emerald400,
-              label: text.call,
-              textColor: VdaColors.slate200,
-              fontWeight: FontWeight.w600,
-              vertical: 8,
-              gap: 6,
-              link: true,
-              onTap: () => onOpen(Uri(scheme: 'tel', path: contact)),
-            ),
-          ),
-      ],
+      id: facility.id,
+      keyPrefix: 'facility',
+      name: name,
+      distance: trip?.distance(hi: hi) ?? (straightKm == null ? '' : text.aboutKm(straightKm)),
+      kindName: name.contains(kindName) ? null : kindName,
+      kind: kind,
+      note: facility.pmjayListed ? text.ayushman : null,
+      hi: hi,
+      onCall: contact == null || contact.isEmpty
+          ? null
+          : () => ref.read(directoryLinkOpenerProvider)(Uri(scheme: 'tel', path: contact)),
+      onWay: trip != null
+          ? () => openWay(ref, trip)
+          : () => ref.read(directoryLinkOpenerProvider)(facilityMapsLink(facility)),
     );
   }
 }

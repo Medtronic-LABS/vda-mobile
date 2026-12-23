@@ -14,8 +14,16 @@ class PatientCache {
   static String prescriptionStatusKey(String userId) => 'vda-prescription-status:$userId';
   static String prescriptionNoticeKey(String userId) => 'vda-prescription-notice:$userId';
 
+  /// The village the patient chose for directions (not in the PWA). Only the village, never a GPS point.
+  static String directionsVillageKey(String userId) => 'vda-directions-village:$userId';
+
   Future<void> clear(String userId) async {
-    for (final key in [activeSessionKey(userId), prescriptionStatusKey(userId), prescriptionNoticeKey(userId)]) {
+    for (final key in [
+      activeSessionKey(userId),
+      prescriptionStatusKey(userId),
+      prescriptionNoticeKey(userId),
+      directionsVillageKey(userId),
+    ]) {
       try {
         await (await SharedPreferences.getInstance()).remove(key);
       } catch (_) {

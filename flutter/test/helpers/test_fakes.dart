@@ -15,6 +15,9 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/chat/data/session_store.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
+import 'package:sehat_saathi/features/directions/data/directions_api.dart';
+import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
+import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
@@ -578,9 +581,13 @@ class FakeFacilitiesApi extends FacilitiesApi {
   int facilityCalls = 0;
   int schemeCalls = 0;
 
+  /// The position sent with each facilities call (null: none).
+  final List<RoundedPosition?> sentNear = [];
+
   @override
-  Future<FacilityDirectory> facilities() async {
+  Future<FacilityDirectory> facilities({RoundedPosition? near}) async {
     facilityCalls++;
+    sentNear.add(near);
     return onFacilities();
   }
 
@@ -589,6 +596,39 @@ class FakeFacilitiesApi extends FacilitiesApi {
     schemeCalls++;
     return onSchemes();
   }
+}
+
+/// The phone's position for tests: [position] (null: none), and each call's `ask`.
+class FakeDeviceLocation implements DeviceLocation {
+  FakeDeviceLocation([this.position]);
+
+  RoundedPosition? position;
+  final List<bool> asks = [];
+
+  /// Why there is no position while [position] is null (no permission yet, by default).
+  LocationProblem without = LocationProblem.notAllowed;
+
+  /// The patient says "Allow" when Android asks: [position] becomes this.
+  RoundedPosition? onAllow;
+
+  /// The settings screens opened, in order.
+  final List<LocationProblem> settingsOpened = [];
+
+  @override
+  bool get asked => asks.contains(true);
+
+  @override
+  LocationProblem? get problem => position == null ? without : null;
+
+  @override
+  Future<RoundedPosition?> current({required bool ask}) async {
+    asks.add(ask);
+    if (ask && onAllow != null) position = onAllow;
+    return position;
+  }
+
+  @override
+  Future<void> openSettings(LocationProblem problem) async => settingsOpened.add(problem);
 }
 
 /// The microphone for tests. [stop] returns [audio]; [startFailure] makes [start] fail.
@@ -683,5 +723,45 @@ class FakeVoiceApi extends VoiceApi {
   Future<Uint8List> synthesize(String text, String lang) async {
     synthesized.add((text: text, lang: lang));
     return onSynthesize(text);
+  }
+}
+
+/// The directions server for tests. Records every call; the handlers decide the replies.
+class FakeDirectionsApi extends DirectionsApi {
+  FakeDirectionsApi() : super(ApiClient('http://backend.test'));
+
+  FutureOr<NearbyCentres> Function(String villageCode) onNearby = (villageCode) => const NearbyCentres();
+  FutureOr<DirectionsAnswer> Function(DirectionsNeed need, String? facilityId) onDirections = (need, facilityId) =>
+      throw StateError('no answer set');
+
+  final List<String> nearbyAsked = [];
+
+  /// The village at the phone's position (null: none found).
+  FutureOr<DirectionsVillage?> Function(RoundedPosition position) onLocate = (position) => null;
+  final List<RoundedPosition> located = [];
+
+  @override
+  Future<DirectionsVillage?> locate(RoundedPosition position) async {
+    located.add(position);
+    return onLocate(position);
+  }
+
+  final List<({DirectionsNeed need, String villageCode, String? facilityId, bool includePrivate})> asked = [];
+
+  @override
+  Future<NearbyCentres> nearby(String villageCode) async {
+    nearbyAsked.add(villageCode);
+    return onNearby(villageCode);
+  }
+
+  @override
+  Future<DirectionsAnswer> directions({
+    required DirectionsNeed need,
+    required String villageCode,
+    String? facilityId,
+    bool includePrivate = false,
+  }) async {
+    asked.add((need: need, villageCode: villageCode, facilityId: facilityId, includePrivate: includePrivate));
+    return onDirections(need, facilityId);
   }
 }

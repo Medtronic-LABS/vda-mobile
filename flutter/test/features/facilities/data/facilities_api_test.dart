@@ -3,6 +3,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sehat_saathi/core/network/api_client.dart';
 import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
+import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -115,5 +116,42 @@ void main() {
       throwsA(isA<AppException>().having((e) => e.message, 'message', 'AUTHENTICATION_REQUIRED')),
     );
     expect(adapter.requests, isEmpty);
+  });
+
+  test('not in the PWA: a position is sent rounded to about 100 m, and the nearest-first reply is read', () async {
+    reply = (_) => jsonReply(200, {
+      'scope': {'state': 'Haryana', 'district': 'Faridabad', 'matchType': 'NEAREST'},
+      'facilities': [
+        {'id': 'f-2', 'name': 'PHC Mohna', 'distanceKm': 0.8, 'locationAccuracy': 'PLACE'},
+        {'id': 'f-3', 'name': 'PHC Seekri', 'distanceKm': 2, 'locationAccuracy': 'AREA'},
+        {'id': 'f-4', 'name': 'Not placed yet', 'distanceKm': null, 'locationAccuracy': null},
+      ],
+    });
+
+    final directory = await api.facilities(near: RoundedPosition.rounded(28.2221234, 77.4494321));
+
+    final request = adapter.requests.single;
+    expect(request.uri.path, '/api/v1/patient/facilities');
+    expect(request.uri.queryParameters, {'latitude': '28.222', 'longitude': '77.449'});
+    expect(directory.nearest, isTrue);
+    expect([for (final f in directory.facilities) f.distanceKm], [0.8, 2.0, null]);
+    expect([for (final f in directory.facilities) f.approximateLocation], [false, true, false]);
+  });
+
+  test('a position is rounded to 3 decimals', () {
+    expect(RoundedPosition.rounded(28.3401234, 77.3605678), const RoundedPosition(28.34, 77.361));
+    expect(const RoundedPosition(28.34, 77.361).query, {'latitude': '28.340', 'longitude': '77.361'});
+  });
+
+  test('without a position the area reply is not "nearest"', () async {
+    expect((await api.facilities()).nearest, isFalse);
+  });
+
+  test('the phone\'s accuracy is rounded up to 100 m, and is not part of the place', () {
+    expect(RoundedPosition.rounded(28.2221, 77.4494, accuracyM: 12).accuracyM, 100);
+    expect(RoundedPosition.rounded(28.2221, 77.4494, accuracyM: 2001).accuracyM, 2100);
+    expect(RoundedPosition.rounded(28.2221, 77.4494, accuracyM: 0).accuracyM, isNull);
+    expect(RoundedPosition.rounded(28.2221, 77.4494, accuracyM: 12), const RoundedPosition(28.222, 77.449));
+    expect(const RoundedPosition(28.222, 77.449).gps, {'lat': 28.222, 'lon': 77.449});
   });
 }

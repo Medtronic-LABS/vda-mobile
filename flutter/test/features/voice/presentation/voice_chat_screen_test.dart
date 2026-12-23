@@ -11,6 +11,8 @@ import 'package:sehat_saathi/features/chat/application/auto_voice_controller.dar
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
+import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
@@ -58,6 +60,9 @@ void main() {
       voiceRecorderProvider.overrideWithValue(recorder),
       speechPlayerProvider.overrideWithValue(player),
       voiceClockProvider.overrideWithValue(() => now),
+      // No location here: a hospital card shows why, and never waits on the phone.
+      deviceLocationProvider.overrideWithValue(FakeDeviceLocation()),
+      directionsApiProvider.overrideWithValue(FakeDirectionsApi()),
     ],
     child: MaterialApp(
       home: Scaffold(

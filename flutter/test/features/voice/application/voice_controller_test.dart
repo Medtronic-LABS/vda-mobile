@@ -11,6 +11,9 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/auto_voice_controller.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
+import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
+import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
+import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
@@ -18,6 +21,7 @@ import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
 
 import '../../../helpers/test_fakes.dart';
+import '../../directions/directions_samples.dart';
 
 /// The auto-voice switch without phone storage.
 class _AutoVoice extends AutoVoiceController {
@@ -39,6 +43,8 @@ void main() {
   late FakeSpeechPlayer player;
   late RecordingChimePlayer chime;
   late DateTime now;
+  late FakeDirectionsApi directions;
+  late FakeDeviceLocation location;
   final user = UserProfile.fromJson(userJson());
 
   setUp(() {
@@ -48,6 +54,11 @@ void main() {
     player = FakeSpeechPlayer();
     chime = RecordingChimePlayer();
     now = DateTime(2026, 12, 10, 10);
+    directions = FakeDirectionsApi()
+      ..onNearby = ((_) => harphalaNearby)
+      ..onDirections = ((need, _) => harphalaAnswer(emergency: need == DirectionsNeed.emergency));
+    location = FakeDeviceLocation(harphalaPhone);
+    directions.onLocate = (_) => harphala;
   });
 
   ProviderContainer makeContainer({String lang = 'en', bool autoVoice = true}) {
@@ -67,6 +78,8 @@ void main() {
         voiceRecorderProvider.overrideWithValue(recorder),
         speechPlayerProvider.overrideWithValue(player),
         voiceClockProvider.overrideWithValue(() => now),
+        directionsApiProvider.overrideWithValue(directions),
+        deviceLocationProvider.overrideWithValue(location),
       ],
     );
     addTearDown(container.dispose);
@@ -250,6 +263,49 @@ void main() {
       expect(voiceApi.transcribed, isEmpty);
     });
 
+    test('readText reads a directions answer; a second tap or closing the sheet stops it (not in the PWA)', () async {
+      final container = await openChat(lang: 'hi');
+      final voice = container.read(voiceControllerProvider.notifier);
+      voice.readText('directions-sheet', 'हरफला से निकलें। सीकरी होते हुए जाएँ (AB PM-JAY)।');
+      await settle();
+      expect(container.read(voiceControllerProvider).speakingMessageId, 'directions-sheet');
+      expect(voiceApi.synthesized.first.text, contains('हरफला से निकलें'));
+      expect(voiceApi.synthesized.map((call) => call.text).join(), isNot(contains('PM-JAY')));
+
+      voice.readText('directions-sheet', 'again');
+      expect(container.read(voiceControllerProvider).speakingMessageId, isNull);
+
+      voice.readText('directions-sheet', 'हरफला से निकलें।');
+      await settle();
+      voice.stopText('something-else');
+      expect(container.read(voiceControllerProvider).speakingMessageId, 'directions-sheet');
+      voice.stopText('directions-sheet');
+      expect(container.read(voiceControllerProvider).speakingMessageId, isNull);
+    });
+
+    test('readText says whether the voice was heard: false only when it could not be played', () async {
+      final container = await openChat(lang: 'hi');
+      final voice = container.read(voiceControllerProvider.notifier);
+      final heard = voice.readText('directions-sheet', 'हरफला से निकलें।');
+      await settle();
+      player.current.finish();
+      expect(await heard, isTrue);
+
+      voiceApi.onSynthesize = (_) => throw StateError('voice service down');
+      expect(await voice.readText('directions-sheet', 'हरफला से निकलें।'), isFalse);
+      expect(container.read(voiceControllerProvider).speakingMessageId, isNull);
+
+      // Stopped by the patient is not a failure.
+      final pending = Completer<Uint8List>();
+      voiceApi.onSynthesize = (_) => pending.future;
+      final reading = voice.readText('directions-sheet', 'हरफला से निकलें।');
+      await settle();
+      voice.stopText('directions-sheet');
+      pending.complete(Uint8List(4));
+      expect(await reading, isTrue);
+      expect(await voice.readText('directions-sheet', ''), isTrue);
+    });
+
     test('the mic first stops an answer being read, so it is not recorded', () async {
       final container = await openChat();
       final voice = container.read(voiceControllerProvider.notifier);
@@ -317,6 +373,85 @@ void main() {
       state = container.read(voiceControllerProvider);
       expect(state.speakingMessageId, isNull);
       expect(voiceApi.synthesized, hasLength(2));
+    });
+
+    group('a reply with a hospital card under it (21 Dec)', () {
+      /// Asks [question]; the backend answers [answer]. The directions are loaded first, as on the phone.
+      Future<ProviderContainer> ask(String question, String answer, {bool autoVoice = true}) async {
+        chatApi.onTurn = (_) => answerFor(answer);
+        final container = await openChat(autoVoice: autoVoice);
+        container.listen(directionsControllerProvider, (_, _) {});
+        await settle();
+        await container.read(chatControllerProvider.notifier).sendMessage(question);
+        await settle();
+        return container;
+      }
+
+      String heard() => voiceApi.synthesized.map((call) => call.text).join(' ');
+
+      test('instead of the backend\'s own list, the voice says the centre the card shows', () async {
+        await ask(
+          'nearest government hospital',
+          'Near your area:\n1. BK Civil Hospital\nPhone: 0129 2412345\n2. CHC Kheri Kalan\nPhone: 0129 2234567',
+        );
+        expect(heard(), contains('Sub-Divisional Hospital Ballabgarh'));
+        expect(heard(), contains('12.3 kilometres away'));
+        expect(heard(), contains('The Call and Show way buttons are below.'));
+        expect(heard(), isNot(contains('Kheri Kalan')));
+      });
+
+      test('after an answer that sends the patient to a centre, the voice adds the centre', () async {
+        await ask('I have fever for three days', 'Please go to the nearest hospital for a check-up.');
+        expect(voiceApi.synthesized.single.text, 'Please go to the nearest hospital for a check-up.');
+        player.current
+          ..start()
+          ..finish();
+        await settle();
+        expect(heard(), contains('Sub-Divisional Hospital Ballabgarh'));
+      });
+
+      test('"Read Aloud" says the same as the voice by itself', () async {
+        final container = await ask(
+          'I have fever for three days',
+          'Please go to the nearest hospital for a check-up.',
+          autoVoice: false,
+        );
+        expect(voiceApi.synthesized, isEmpty);
+        final reply = container.read(chatControllerProvider).messages.last;
+        container.read(voiceControllerProvider.notifier).readAloud(reply);
+        await settle();
+        expect(voiceApi.synthesized.first.text, 'Please go to the nearest hospital for a check-up.');
+        player.current
+          ..start()
+          ..finish();
+        await settle();
+        expect(heard(), contains('Sub-Divisional Hospital Ballabgarh'));
+      });
+
+      test('location not allowed: the voice says so, and the button below, as the card does', () async {
+        location.position = null;
+        await ask('I have fever for three days', 'Please go to the nearest hospital for a check-up.');
+        player.current
+          ..start()
+          ..finish();
+        await settle();
+        expect(heard(), contains('Allow location to see the hospital nearest to you. Tap "Allow location" below.'));
+      });
+
+      test('a centre asked about by its name: the voice says that centre', () async {
+        await ask(
+          'Sub-Divisional Hospital Ballabgarh kaise jaun?',
+          'Hospitals:\n1. BK Civil Hospital\nPhone: 0129 2412345\n2. CHC Kheri Kalan\nPhone: 0129 2234567',
+        );
+        expect(heard(), startsWith('The centre you asked about: Sub-Divisional Hospital Ballabgarh'));
+        expect(heard(), isNot(contains('Kheri Kalan')));
+      });
+
+      test('an ordinary answer is read as it is', () async {
+        await ask('when do I take it', 'Take it after food.');
+        expect(heard(), 'Take it after food.');
+        expect(directions.asked, isEmpty);
+      });
     });
 
     test('Hindi text is spoken with the Hindi voice even in English', () async {

@@ -8,6 +8,7 @@ import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/chat/application/auto_voice_controller.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
+import 'package:sehat_saathi/features/directions/application/place_reply.dart';
 import 'package:sehat_saathi/features/voice/data/speech_player.dart';
 import 'package:sehat_saathi/features/voice/data/voice_api.dart';
 import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
@@ -234,28 +235,79 @@ class VoiceController extends Notifier<VoiceState> {
     _draining = false;
     _stopPlayback();
     if (speaking) return;
-    unawaited(_play(message.id, buildSpokenPlan(message, _lang, automatic: false).chunks));
+    final generation = _playbackGeneration;
+    unawaited(
+      _replyChunks(message, automatic: false).then((chunks) async {
+        if (generation == _playbackGeneration) await _play(message.id, chunks);
+      }),
+    );
+  }
+
+  /// What is said for [message]: its own words, and what the hospital card under it shows (not in the PWA): the
+  /// nearest centre and its distance, so the patient hears the centre they see. When the bubble shows one line
+  /// instead of the backend's own list of hospitals, that list is not read either (21 Dec 2026).
+  Future<List<String>> _replyChunks(ChatMessage message, {required bool automatic}) async {
+    final own = buildSpokenPlan(message, _lang, automatic: automatic).chunks;
+    SpokenPlace? place;
+    try {
+      place = await ref.read(spokenPlaceProvider)(message, _questionBefore(message));
+    } catch (_) {
+      place = null;
+    }
+    if (place == null) return own;
+    final about = splitSpokenText(place.text);
+    return place.replace ? about : [...own, ...about];
+  }
+
+  /// The message before [message] in the chat: the question it answers.
+  ChatMessage? _questionBefore(ChatMessage message) {
+    final messages = ref.read(chatControllerProvider).messages;
+    final index = messages.indexWhere((other) => other.id == message.id);
+    return index > 0 ? messages[index - 1] : null;
+  }
+
+  /// "सुनें" on a directions card (not in the PWA): like [readAloud], for a text that is not a chat message.
+  /// [id] marks what is being read, so its button can say "आवाज रोकें"; tapping it again stops.
+  /// Completes with false only when the voice could not be played, so the card can say so: the chat's own
+  /// message for this is not shown (KNOWN ISSUE #58 below).
+  Future<bool> readText(String id, String text) async {
+    final speaking = state.speakingMessageId == id;
+    _queue.clear();
+    _draining = false;
+    _stopPlayback();
+    if (speaking) return true;
+    return _play(id, splitSpokenText(stripSpokenParentheticalGlosses(text)));
+  }
+
+  /// Stops "सुनें" on a directions card when it closes, if it is the one being read.
+  void stopText(String id) {
+    if (state.speakingMessageId == id) _stopPlayback();
   }
 
   /// `drainAutoSpeechQueue` (VdaTab.tsx:227-238).
   void _drain() {
     if (_draining || _audioBusy || _queue.isEmpty) return;
     final next = _queue.removeAt(0);
-    final plan = buildSpokenPlan(next, _lang, automatic: true);
-    if (plan.chunks.isEmpty) {
-      _drain();
-      return;
-    }
     _draining = true;
+    final generation = _playbackGeneration;
     unawaited(
-      _play(
-        next.id,
-        plan.chunks,
-        onFinished: () {
+      _replyChunks(next, automatic: true).then((chunks) async {
+        // Stopped meanwhile (a new question, the switch turned off, "सुनें" on another message).
+        if (generation != _playbackGeneration || !_draining) return;
+        if (chunks.isEmpty) {
           _draining = false;
           _drain();
-        },
-      ),
+          return;
+        }
+        await _play(
+          next.id,
+          chunks,
+          onFinished: () {
+            _draining = false;
+            _drain();
+          },
+        );
+      }),
     );
   }
 
@@ -268,11 +320,12 @@ class VoiceController extends Notifier<VoiceState> {
   }
 
   /// `playTextAudio` (VdaTab.tsx:177-225): one piece after another, each turned into speech by the server.
-  Future<void> _play(String messageId, List<String> chunks, {void Function()? onFinished}) async {
-    if (_audioBusy) return;
+  /// Completes with false only when the voice failed; finished or stopped is true.
+  Future<bool> _play(String messageId, List<String> chunks, {void Function()? onFinished}) async {
+    if (_audioBusy) return true;
     if (chunks.isEmpty) {
       onFinished?.call();
-      return;
+      return true;
     }
     final generation = ++_playbackGeneration;
     final lang = _lang;
@@ -289,7 +342,7 @@ class VoiceController extends Notifier<VoiceState> {
       for (final chunk in chunks) {
         state = state.copyWith(preparing: true);
         final audio = await _api.synthesize(chunk, speechLanguageForText(chunk, lang));
-        if (generation != _playbackGeneration) return;
+        if (generation != _playbackGeneration) return true;
         await _player.play(
           audio,
           rate: 0.96,
@@ -297,11 +350,12 @@ class VoiceController extends Notifier<VoiceState> {
             if (generation == _playbackGeneration) state = state.copyWith(preparing: false);
           },
         );
-        if (generation != _playbackGeneration) return;
+        if (generation != _playbackGeneration) return true;
       }
       finish();
+      return true;
     } catch (_) {
-      if (generation != _playbackGeneration) return;
+      if (generation != _playbackGeneration) return true;
       _queue.clear();
       finish();
       // KNOWN ISSUE #58 (copied): the message is kept but shown only with a recording error, so after a failed
@@ -311,6 +365,7 @@ class VoiceController extends Notifier<VoiceState> {
             ? 'आवाज़ चलाने में समस्या हुई। आप उत्तर पढ़ सकते हैं।'
             : 'Voice playback is unavailable. You can still read the response.',
       );
+      return false;
     }
   }
 
