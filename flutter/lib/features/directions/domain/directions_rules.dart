@@ -18,7 +18,67 @@ DirectionsNeed? needForReply(String text) {
 /// paas koi hospital hai kya", "पास का सरकारी अस्पताल कहाँ है". Villagers call any government centre "sarkari aspatal",
 /// so the answer is the nearest centre with a doctor: the "Nearest to you" of the Hospitals tab, where the referral
 /// chain starts. (The chat's button "नजदीकी सरकारी अस्पताल" still gets the nearest hospital: [needForReply].)
-bool asksForNearbyCentre(String question) => _nearbyCentreAsked.hasMatch(question);
+///
+/// Also a place with what the patient wants to know about it (23 Dec 2026 test: "hospitals near by home?" and "open
+/// and close time of my near by hospital" got no card): near ("near me", "nazdeek", "नज़दीकी"), where, which, its
+/// times ("timing", "kab khulta", "कितने बजे"), how far, the way, its number, the ones in my area; or only the
+/// place ("hospital?"). Not a hospital the patient was at ("kal hospital gaya tha"), nor its report or bill.
+/// Or where to go for treatment: "where should I go for treatment", "ilaaj ke liye kahan jaun", "इलाज के लिए कहाँ
+/// जाऊँ" ("diabetes ka ilaaj kya hai" is for the chat).
+bool asksForNearbyCentre(String question) {
+  if (_nearbyCentreAsked.hasMatch(question)) return true;
+  // "Nearest hospital" in the words of the chat's own button gets the nearest hospital ([needForReply]).
+  if (_notAPlaceAsk.hasMatch(question) || needForReply(question) != null) return false;
+  if (_treatmentWord.hasMatch(question) && _whereToGo.hasMatch(question)) return true;
+  if (!_placeWord.hasMatch(question)) return false;
+  return _onlyThePlace.hasMatch(question) || _aboutThePlace.hasMatch(question);
+}
+
+final _treatmentWord = RegExp(r'treatment|\bila+j\b|इलाज|check\s*-?\s*up|चेकअप', caseSensitive: false);
+final _whereToGo = RegExp(
+  r'where|\bkaha+n?\b|\bkidhar\b|कहाँ|कहां|किधर|go\s+(?:to|for)|\bjaa?u?n?\b|\bjaa?na\b|जाऊँ|जाऊं|जाना|जाएँ|जाएं',
+  caseSensitive: false,
+);
+
+/// A centre in the patient's words. Not "doctor": "my doctor said ..." is not about a place (a doctor is a service:
+/// [serviceInQuestion]).
+final _placeWord = RegExp(
+  r'hospital|hospitl|hosptal|aspatal|aspataal|asptal|haspatal|clinic|dispensary|dawakhana|davakhana|\bphc\b|'
+  r'\bchc\b|health\s*(?:centre|center|kendra)|\bopd\b|अस्पताल|हॉस्पिटल|हस्पताल|क्लिनिक|दवाखाना|डिस्पेंसरी|'
+  r'स्वास्थ्य\s+(?:केंद्र|केन्द्र)|ओपीडी',
+  caseSensitive: false,
+);
+
+/// What the patient wants to know about the place: near, where, which, when it is open, how far, the way, its
+/// number, the ones around.
+final _aboutThePlace = RegExp(
+  r'near|closest|close\s+by|around\s+me|\bpaas\b|\bna[jz]d(?:i|ee|ii)ki?\b|\bna[jz]d(?:i|ee|ii)k\b|पास|नज़दीक|नजदीक|'
+  r'निकट|where|\bkaha+n?\b|\bkidhar\b|कहाँ|कहां|किधर|which\s+(?:\w+\s+)?(?:hospital|clinic|cent|aspatal|phc|chc)|'
+  r'\bk(?:a|o)u?n\s*sa\b|कौन\s*सा|कौनसा|'
+  r'\btime|timing|\bopen|\bclos(?:e|es|ed|ing)\b|\bkhul|\bband\b|\bbaje\b|\bsamay\b|sunday|\bravivar\b|holiday|'
+  r'\bchutti\b|समय|टाइम|खुल|बंद|बजे|रविवार|छुट्टी|how\s+far|distance|\bdoo?r\b|\bkm\b|kilomet|दूर|दूरी|किलोमीटर|\bway\b|route|'
+  r'\bra+sta\b|\breach\b|go\s+to|\bjaa?u?n?\b|\bjaa?na\b|pahunch|पहुँच|पहुंच|रास्ता|जाऊँ|जाऊं|जाना|जाएँ|जाएं|'
+  r'number|phone|contact|नंबर|नम्बर|फ़ोन|फोन|संपर्क|\blist\b|\barea\b|\bilaa?ke?\b|इलाके|इलाका|सूची',
+  caseSensitive: false,
+);
+
+/// The question is the place and nothing else: "hospital?", "nearest govt hospital", "सरकारी अस्पताल".
+final _onlyThePlace = RegExp(
+  r'^[\s?.!,।]*(?:(?:nearest|nearby|near\s+by|sarkari|sarkaari|govt|government|सरकारी|नज़दीकी|नजदीकी)\s+){0,2}'
+  r'(?:hospitals?|aspatal|aspataal|clinic|phc|chc|अस्पताल|हॉस्पिटल)[\s?.!,।]*$',
+  caseSensitive: false,
+);
+
+/// A question for the chat, not for a card: a hospital the patient was at, or its papers; private hospitals (the
+/// card shows government centres only); a scheme or the Ayushman card (the chat's scheme answer lists its hospitals);
+/// an appointment or token. What to answer there, and where to send the patient, is the chat's (ASHA guidelines);
+/// when its reply sends them to the nearest doctor or centre, the card comes from the reply ([needForReply]).
+final _notAPlaceAsk = RegExp(
+  r'\b(?:gaya|gayi|gaye|went|was|admitted|discharged)\b|गया\s+था|गई\s+थी|गए\s+थे|भर्ती\s+था|report|result|'
+  r'रिपोर्ट|रिजल्ट|रिज़ल्ट|\bbill\b|बिल(?=[\s?.!,।]|$)|private|प्राइवेट|निजी|\bniji\b|a+yushman|आयुष्मान|'
+  r'pm-?jay|golden\s+card|गोल्डन\s+कार्ड|\byojana\b|योजना|scheme|appointment|अपॉइंटमेंट|अपॉइन्टमेंट|\btoken\b|टोकन',
+  caseSensitive: false,
+);
 
 final _nearbyCentreAsked = RegExp(
   r'पास(?:\s+(?:का|के|की|वाला|वाले|में))?\s+(?:कोई\s+)?(?:बड़े\s+|बड़ा\s+|सरकारी\s+)?(?:अस्पताल|हॉस्पिटल)|'
@@ -44,6 +104,8 @@ bool asksAboutAPlace(String question) => _placeQuestion.hasMatch(question);
 /// Emergencies are not handled here: the emergency card comes first, with 108.
 String? serviceInQuestion(String question) {
   final text = question.toLowerCase();
+  // About a report, a medicine or how often to check ("my blood test report", "BP ki dawai kis time"): for the chat.
+  if (_notAPlaceAsk.hasMatch(text) || _medicineWord.hasMatch(text) || _howOften.hasMatch(text)) return null;
   for (final (id, pattern) in _serviceWords) {
     if (!pattern.hasMatch(text)) continue;
     return _wantsIt.hasMatch(text) ? id : null;
@@ -87,7 +149,7 @@ final _serviceWords = <(String, RegExp)>[
     'child',
     RegExp(
       r'बच्चों\s+के\s+(?:डॉक्टर|डाक्टर)|बच्चे\s+(?:का|के)\s+(?:डॉक्टर|डाक्टर)|शिशु\s+रोग|'
-      r'\bbachch?on?\s+ke\s+(?:doctor|daktar)|\bbachch?e\s+(?:ka|ke)\s+(?:doctor|daktar)|'
+      r'\bba(?:ch|cch|chch|chh)on?\s+ke\s+(?:doctor|daktar)|\bba(?:ch|cch|chch|chh)e\s+(?:ka|ke)\s+(?:doctor|daktar)|'
       r'\bchild(?:ren)?\s*(?:doctor|specialist)|pa?ediatric',
       caseSensitive: false,
     ),
@@ -129,12 +191,31 @@ final _wantsIt = RegExp(
   r'कहाँ|कहां|किधर|\bkaha+n?\b|\bkidhar\b|where|\bnear|पास|नज़दीक|नजदीक|'
   r'होगा|होगी|होता|होती|मिलेगा|मिलेगी|मिलता|मिलती|लगेगा|लगेगी|लगता|कराना|करानी|करवाना|करवानी|कराने|करवाने|दिखाना|दिखाने|'
   r'\bhoga\b|\bhogi\b|\bhota\b|\bhoti\b|\bmilega\b|\bmilta\b|\blagega\b|\bkarana\b|\bkarani\b|\bkarwana\b|\bdikhana\b|'
-  r'जा[ँं]च|\bjaa?nch\b|\btest\b|\bcheck|centre|center|केंद्र|अस्पताल|hospital|\baspatal',
+  r'\bmilegi\b|\bmilti\b|\blagegi\b|\bkarwani\b|\bkarwane\b|\bkarane\b|\bdikhane\b|'
+  r'जा[ँं]च|\bjaa?nch\b|\btest\b|\bcheck|centre|center|केंद्र|अस्पताल|hospital|\baspatal|'
+  // Its times ("x ray ka time"): the card shows them.
+  r'\btime|timing|\bsamay\b|समय|टाइम|\bbaje\b|बजे|\bopen|\bkhul|खुल',
+  caseSensitive: false,
+);
+
+/// When or how often to check ("when should I check my sugar", "kitni baar BP check karun"): for the chat.
+final _howOften = RegExp(
+  r'when\s+should|how\s+often|kitni\s+baa?r|kab\s+(?:check|karu|karun|karna|karni|karwau|karwaun)|कितनी\s+बार|'
+  r'कब\s+(?:चेक|जांच|जाँच|करूँ|करूं|करें|करना|करनी)',
+  caseSensitive: false,
+);
+
+/// A medicine: "dawai", "दवा", "tablet". A question about a medicine is for the chat (what to answer and what to send
+/// on is the chat's, from the ASHA guidelines), not for a card.
+final _medicineWord = RegExp(
+  r'\bda?wa(?:i|ai|ee)?\b|\bdavai\b|\bdava\b|medicine|tablet|\bgoli\b|\bdose\b|दवा|दवाई|दवाइयाँ|दवाइयां|गोली|'
+  r'टैबलेट|खुराक',
   caseSensitive: false,
 );
 
 final _placeQuestion = RegExp(
-  r'कहाँ|कहां|\bkaha+n?\b|where|कैसे\s+जा|kaise\s+ja|कितनी\s+दूर|kitni\s+du+r|how\s+far|रास्ता|rasta|route|'
+  r'कहाँ|कहां|\bkaha+n?\b|where|कैसे\s+जा|kaise\s+ja|कितनी\s+दूर|kitni\s+d(?:u+|oo)r|how\s+far|रास्ता|rasta|route|'
+  r'\btime|timing|\bkhul|\bbaje\b|समय|खुल|बजे|'
   r'अस्पताल|हॉस्पिटल|hospital|aspatal|स्वास्थ्य\s+केंद्र|health\s*(?:centre|center)|\b(?:phc|chc)\b',
   caseSensitive: false,
 );

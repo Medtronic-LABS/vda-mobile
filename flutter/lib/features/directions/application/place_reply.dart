@@ -100,7 +100,7 @@ CentreTrip? centreNamedIn(String question, List<CentreTrip> centres, {Directions
   var bestScore = 0.0;
   for (final centre in centres) {
     for (final name in [centre.name, centre.nameHi]) {
-      final own = _ownWords(name);
+      final own = _ownWordsOrNumber(name);
       if (own.isEmpty || !words.containsAll(own)) continue;
       // Called after the village: the village's name is in many questions ("Mohna se ..."), so any other match wins.
       final village = villageWords.containsAll(own);
@@ -112,8 +112,19 @@ CentreTrip? centreNamedIn(String question, List<CentreTrip> centres, {Directions
       }
     }
   }
-  return best;
+  if (best != null) return best;
+  // "civil hospital": BK Civil, when it is the only civil hospital near the village (its own word "BK" left out).
+  if (_civil.hasMatch(question)) {
+    final civil = [
+      for (final centre in centres)
+        if (_civil.hasMatch(centre.name)) centre,
+    ];
+    if (civil.length == 1) return civil.single;
+  }
+  return null;
 }
+
+final _civil = RegExp(r'\bcivil\b|सिविल', caseSensitive: false);
 
 final _numberAsk = RegExp(r'number|नंबर|नम्बर|phone|फ़ोन|फोन|contact|सम्पर्क|संपर्क', caseSensitive: false);
 
@@ -180,6 +191,14 @@ const _kindWords = {
   'में',
   'से',
 };
+
+/// A name with no word of its own ("FRU-2 Sector 3"): its kind and number ("fru", "2"), as people say it ("FRU 2").
+Set<String> _ownWordsOrNumber(String name) {
+  final own = _ownWords(name);
+  if (own.isNotEmpty) return own;
+  final numbered = RegExp(r'^([a-z]{2,})\s*-?\s*(\d+)\b').firstMatch(name.toLowerCase());
+  return numbered == null ? const {} : {numbered.group(1)!, numbered.group(2)!};
+}
 
 /// A name's own words ("BK", "Kurali"), at least two letters, not numbers.
 Set<String> _ownWords(String name) => {
