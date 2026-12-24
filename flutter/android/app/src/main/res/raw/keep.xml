@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The reminder alarm icon is only named from Dart code, so the release build must not strip it
+     (flutter_local_notifications README, "Release build configuration"). -->
+<resources xmlns:tools="http://schemas.android.com/tools"
+    tools:keep="@drawable/ic_stat_medicine" />
