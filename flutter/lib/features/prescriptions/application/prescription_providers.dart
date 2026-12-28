@@ -1,16 +1,9 @@
 import 'dart:typed_data';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_file.dart';
-import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
-import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
-
-final prescriptionApiProvider = Provider<PrescriptionApi>((ref) => PrescriptionApi(ref.watch(apiClientProvider)));
-
-final prescriptionFilePickerProvider = Provider<PrescriptionFilePicker>((ref) => const PrescriptionFilePicker());
 
 final prescriptionCameraProvider = Provider<PrescriptionCamera>((ref) => PrescriptionCamera());
 

@@ -33,6 +33,8 @@ class RxTexts {
     required this.yourPhotos,
     required this.photoAlt,
     required this.anmNote,
+    required this.seeStatus,
+    required this.ok,
   });
 
   final bool hi;
@@ -69,6 +71,10 @@ class RxTexts {
 
   /// Heads the ANM's own note on a photo she could not use.
   final String anmNote;
+
+  /// The decision banner's buttons.
+  final String seeStatus;
+  final String ok;
 
   /// A photo problem the server found (`_quality` in `rx/pipeline.py`).
   String problem(RxPhotoProblem problem) => switch (problem) {
@@ -167,6 +173,8 @@ class RxTexts {
     yourPhotos: 'आपकी फ़ोटो',
     photoAlt: 'आपके पर्चे की फ़ोटो',
     anmNote: 'ANM का संदेश',
+    seeStatus: 'देखें',
+    ok: 'ठीक है',
   );
 
   static const _en = RxTexts._(
@@ -201,6 +209,8 @@ class RxTexts {
     yourPhotos: 'Your photos',
     photoAlt: 'Photo of your prescription',
     anmNote: 'Message from your ANM',
+    seeStatus: 'See',
+    ok: 'OK',
   );
 }
 

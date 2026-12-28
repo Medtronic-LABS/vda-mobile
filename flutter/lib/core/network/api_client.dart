@@ -56,7 +56,6 @@ class ApiClient {
     if (RegExp(r'/voice/tts$').hasMatch(url)) return const Duration(seconds: 150);
     if (RegExp(r'/voice/stt$').hasMatch(url)) return const Duration(seconds: 45);
     if (RegExp(r'/reports(?:/|\?|$)').hasMatch(url)) return const Duration(seconds: 150);
-    if (RegExp(r'/prescriptions(?:\?|$)').hasMatch(url)) return const Duration(seconds: 90);
     // A prescription photo for the reader (up to 15 MB on the server) can be slow on a village connection.
     if (RegExp(r'/rx/uploads$').hasMatch(url)) return const Duration(seconds: 90);
     return const Duration(seconds: 20);

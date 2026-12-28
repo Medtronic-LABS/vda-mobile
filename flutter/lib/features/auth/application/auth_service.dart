@@ -19,13 +19,8 @@ typedef AuthListener = void Function(UserProfile? user);
 ///   app shows the sign-in screen. There is no token renewal.
 /// - An "epoch" number stops an older, slower operation from overwriting a newer one.
 class AuthService {
-  AuthService({
-    required this._api,
-    required this._client,
-    required this._storage,
-    PatientCache? patientCache,
-    this._suspendReminderAlarms,
-  }) : _patientCache = patientCache ?? const PatientCache() {
+  AuthService({required this._api, required this._client, required this._storage, PatientCache? patientCache})
+    : _patientCache = patientCache ?? const PatientCache() {
     _client.setUnauthorizedHandler(_onUnauthorized);
   }
 
@@ -33,9 +28,6 @@ class AuthService {
   final ApiClient _client;
   final TokenStorage _storage;
   final PatientCache _patientCache;
-
-  /// Cancels a patient's waiting medicine alarms (`medicineReminderService.suspendNotifications`).
-  final Future<void> Function(String patientId)? _suspendReminderAlarms;
 
   UserProfile? _currentUser;
   String? _token;
@@ -183,8 +175,6 @@ class AuthService {
   Future<void> logout() async {
     final epoch = ++_authEpoch;
     final userId = _currentUser?.id;
-    // This patient's alarms stop first. A failure here stops the sign-out, as in the PWA (auth.service.ts:134).
-    if (userId != null) await _suspendReminderAlarms?.call(userId);
     // The token is not stored on the server, so signing out needs no call: it is forgotten on the phone.
     await _clearAuthentication(epoch);
     _initialized = true;
@@ -194,8 +184,6 @@ class AuthService {
   }
 
   /// Forgets the sign-in without calling the server (the server refused the token).
-  /// KNOWN ISSUE #55 (copied): the patient's medicine alarms are not cancelled, and as no patient is signed in
-  /// afterwards, the next sign-in on this phone does not cancel them either.
   Future<void> invalidateAuthentication() async {
     final epoch = ++_authEpoch;
     await _clearAuthentication(epoch);
@@ -215,8 +203,7 @@ class AuthService {
     final user = response.user;
     final previousUserId = _currentUser?.id;
     if (previousUserId != null && previousUserId != user.id) {
-      // The previous patient's alarms stop and their cache goes (auth.service.ts:164-168).
-      await _suspendReminderAlarms?.call(previousUserId);
+      // The previous patient's cache goes (auth.service.ts:164-168).
       await _patientCache.clear(previousUserId);
     }
     if (epoch != _authEpoch) throw const AuthException(AuthFailure.signInAgain);

@@ -14,7 +14,6 @@ import 'package:sehat_saathi/features/profile/presentation/widgets/change_mpin_o
 import 'package:sehat_saathi/features/profile/presentation/widgets/edit_profile_overlay.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/language_selector_card.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/profile_summary_card.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 /// The Profile tab, copied from the PWA (vda-mobile/src/components/ProfileTab.tsx):
 /// header with "प्रोफ़ाइल बदलें", the patient card, the language card, "MPIN बदलें", "clear local data", and log out.
@@ -46,21 +45,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
           .read(authControllerProvider.notifier)
           .updateProfile(ProfileUpdate.language(lang))
           .then<void>((_) {}, onError: (Object _) {}),
-    );
-  }
-
-  /// ProfileTab.tsx:123-128. KNOWN ISSUE #38 (copied): English-only confirm text.
-  Future<void> _handleClearData() async {
-    final confirmed = await showConfirmDialog(
-      context,
-      'Clear all local prescriptions and medicine reminders from this phone?',
-    );
-    if (!confirmed || !mounted) return;
-    ref.read(chimePlayerProvider).play('start');
-    // KNOWN ISSUE #6 (copied): despite the label, the PWA only switches the patient's medicine reminders off
-    // (App.tsx:1261-1266, 1480-1482). A failure shows nothing, as in the PWA.
-    unawaited(
-      ref.read(medicineRemindersControllerProvider.notifier).disableAll().then<void>((_) {}, onError: (Object _) {}),
     );
   }
 
@@ -131,14 +115,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                         ),
                       ),
                     ],
-                    const SizedBox(height: 16),
-                    _ProfileActionButton(
-                      key: const Key('profile-clear-data'),
-                      icon: LucideIcons.trash2,
-                      iconColor: VdaColors.slate500,
-                      label: t['clearLocalData']!,
-                      onTap: _handleClearData,
-                    ),
                     const SizedBox(height: 16),
                     _ProfileActionButton(
                       key: const Key('profile-logout'),

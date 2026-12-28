@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
@@ -9,10 +7,9 @@ import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
-import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
+import 'package:sehat_saathi/features/medicines/data/medicines_api.dart';
+import 'package:sehat_saathi/features/medicines/domain/medicine_models.dart';
 
 import '../../../helpers/test_fakes.dart';
 
@@ -21,7 +18,7 @@ void main() {
   late MemorySessionStore store;
   late FakeAuthService auth;
   late RecordingChimePlayer chime;
-  late FakePrescriptionApi prescriptions;
+  late FakeMedicinesApi medicines;
   final user = UserProfile.fromJson(userJson());
 
   ProviderContainer makeContainer() {
@@ -32,9 +29,7 @@ void main() {
         chatApiProvider.overrideWithValue(api),
         sessionStoreProvider.overrideWithValue(store),
         chimePlayerProvider.overrideWithValue(chime),
-        prescriptionApiProvider.overrideWithValue(prescriptions),
-        prescriptionStatusStoreProvider.overrideWithValue(MemoryPrescriptionStatusStore()),
-        reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+        medicinesApiProvider.overrideWithValue(medicines),
         languageProvider.overrideWith(() => FixedLanguageController('en')),
       ],
     );
@@ -47,7 +42,7 @@ void main() {
     store = MemorySessionStore();
     auth = FakeAuthService();
     chime = RecordingChimePlayer();
-    prescriptions = FakePrescriptionApi();
+    medicines = FakeMedicinesApi(plan: samplePlan(), today: sampleToday());
   });
 
   test('opens with the PWA greeting using the patient name', () {
@@ -122,51 +117,6 @@ void main() {
     expect(container.read(chatControllerProvider).messages.last.text, 'fresh');
   });
 
-  test('a session recovery checks the prescription status for the new session (App.tsx:675)', () async {
-    api.onTurn = (turn) {
-      if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
-      return answerFor('fresh');
-    };
-    final container = makeContainer()..read(chatControllerProvider);
-    await settle();
-    await container.read(chatControllerProvider.notifier).sendMessage('BP?');
-    expect(prescriptions.statusSessionIds, ['session-2']);
-  });
-
-  test('KNOWN ISSUE #48 copied: a failed status check during recovery fails the question', () async {
-    api.onTurn = (turn) {
-      if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
-      return answerFor('fresh');
-    };
-    prescriptions.onCurrent = () => throw AppException('API Error 500');
-    final container = makeContainer()..read(chatControllerProvider);
-    await settle();
-    final controller = container.read(chatControllerProvider.notifier);
-    await controller.sendMessage('BP?');
-
-    var state = container.read(chatControllerProvider);
-    expect(state.messages.last.text, 'VDA service is unavailable. Please try again.');
-    expect(api.turns.map((t) => t.sessionId), ['session-1']); // never retried
-    expect(state.sessionId, 'session-2'); // but the new session is kept
-
-    prescriptions.onCurrent = () => const CurrentPrescriptionState();
-    await controller.sendMessage('again');
-    state = container.read(chatControllerProvider);
-    expect(api.turns.last.sessionId, 'session-2');
-    expect(state.messages.last.text, 'fresh');
-  });
-
-  test('a health-worker decision message is added with the PWA id and the banner text', () {
-    final container = makeContainer();
-    container.read(chatControllerProvider.notifier).addPrescriptionStatusMessage('rec-1:VERIFIED:t', 'Approved');
-    final message = container.read(chatControllerProvider).messages.last;
-    expect(message.id, 'prescription-status-rec-1:VERIFIED:t');
-    expect(message.text, 'Approved');
-    expect(message.textHi, 'Approved');
-    expect(message.agent, 'medication');
-    expect(message.audioAvailable, isTrue);
-  });
-
   test('a 401 signs the patient out without an error bubble', () async {
     api.onTurn = (_) => throw VdaApiError('unauthorized', 401, code: 'UNAUTHORIZED');
     final container = makeContainer()..read(chatControllerProvider);
@@ -215,129 +165,106 @@ void main() {
     expect(texts, contains('VDA service is unavailable. Please try again.'));
   });
 
-  group('sending a prescription (App.tsx:913-1086)', () {
-    final photo = PrescriptionFile(bytes: Uint8List.fromList([1, 2, 3]), name: 'rx.jpg', mimeType: 'image/jpeg');
+  group('medicine questions, answered on the phone from the server\'s Today view', () {
+    test(
+      '"which medicine is pending?" loads today again and lists what is left; nothing goes to Sehat Saathi',
+      () async {
+        final container = makeContainer()..read(chatControllerProvider);
+        await settle();
+        await container.read(chatControllerProvider.notifier).sendMessage('Which medicine is pending today?');
 
-    test('patient bubble with the file, then "देख रही हूँ", then what the AI read', () async {
-      prescriptions.onCurrent = () => const CurrentPrescriptionState(
-        latestSubmission: PrescriptionSubmission(
-          id: 'rec-1',
-          extractionStatus: 'EXTRACTED',
-          verificationStatus: 'PENDING_VERIFICATION',
-          medications: [ExtractedMedicine(name: 'Metformin', strength: '500 mg')],
-          investigations: [],
-        ),
-      );
+        final state = container.read(chatControllerProvider);
+        expect(api.turns, isEmpty);
+        expect(medicines.todayCalls, 1);
+        final answer = state.messages.last;
+        expect(answer.id, startsWith('local-medicine-'));
+        expect(answer.sender, 'vda');
+        expect(answer.agent, 'medication');
+        expect(
+          answer.text,
+          'Medicines left today: Morning 8:00 AM — Amlodipine 5 mg, Metformin 500 mg; '
+          'Night 9:00 PM — Metformin 500 mg. After taking them, tap “Taken” in Medicines.',
+        );
+        expect(answer.audioAvailable, isTrue);
+        expect(state.isProcessing, isFalse);
+        expect(chime.played, ['start']);
+      },
+    );
+
+    test('the "my medication schedule" suggestion is answered from the approved plan, not Sehat Saathi', () async {
       final container = makeContainer()..read(chatControllerProvider);
       await settle();
-      await container
-          .read(chatControllerProvider.notifier)
-          .sendPrescription(photo, '[Prescription Attachment: rx.jpg]');
-
-      final messages = container.read(chatControllerProvider).messages;
-      expect(messages.map((m) => m.textHi), [
-        startsWith('नमस्ते'),
-        '[Prescription Attachment: rx.jpg]',
-        'मैं आपकी पर्ची देख रही हूँ…',
-        'आपकी पर्ची से मुझे यह जानकारी मिली है:',
-      ]);
-      final bubble = messages[1];
-      expect(bubble.isUser, isTrue);
-      expect(bubble.attachment?.name, 'rx.jpg');
-      expect(bubble.attachment?.type, 'JPEG');
-      expect(bubble.attachment?.previewBytes, photo.bytes);
-      expect(messages.last.sections.first.title, 'दवाइयाँ'); // no "unclear" note when it was read clearly
-      expect(messages.last.sections.first.bullets, ['Metformin — 500 mg']);
-      expect(messages.last.agent, 'medication');
-      expect(prescriptions.uploads.single.sessionId, 'session-1');
-      expect(prescriptions.statusChecks, 1);
-      expect(prescriptions.statusSessionIds, ['session-1']);
-      // The upload's status check is the full one: the shared status state now has this submission.
-      expect(container.read(prescriptionStatusControllerProvider).latestSubmission?.id, 'rec-1');
-      expect(chime.played, ['start']);
-      expect(container.read(chatControllerProvider).isProcessing, isFalse);
-    });
-
-    test('a failed upload shows the PWA error bubble and nothing else', () async {
-      prescriptions.onUpload = (_) => throw AppException('Upload failed with status 400');
-      final container = makeContainer()..read(chatControllerProvider);
-      await settle();
-      await container.read(chatControllerProvider.notifier).sendPrescription(photo, 'x');
+      await container.read(chatControllerProvider.notifier).sendMessage('My medication schedule');
 
       final state = container.read(chatControllerProvider);
-      expect(state.messages.last.textHi, 'पर्ची अपलोड सूचना: Upload failed with status 400');
-      expect(state.messages.last.text, 'Prescription upload notice: Upload failed with status 400');
-      expect(prescriptions.statusChecks, 0);
+      expect(api.turns, isEmpty, reason: 'Sehat Saathi cannot see the plan and would say there is none');
+      expect(medicines.planCalls, 1);
+      expect(state.messages.last.id, startsWith('local-medicine-'));
+      expect(
+        state.messages.last.text,
+        'Your medicine times: Morning 8:00 AM — Amlodipine 5 mg (1 tablet), '
+        'Metformin 500 mg (1 tablet, after food, until 26/01); '
+        'Night 9:00 PM — Metformin 500 mg (½ tablet, after food, until 26/01). '
+        'When needed: Paracetamol 500 mg.',
+      );
       expect(state.isProcessing, isFalse);
     });
 
-    test('a failed status check still ends with the pending-verification message', () async {
-      prescriptions.onCurrent = () => throw AppException('API Error 500');
+    test('a Hindi question gets a Hindi answer, even when the app is in English', () async {
+      medicines.onToday = () => sampleToday(morning: DoseResponse.taken);
       final container = makeContainer()..read(chatControllerProvider);
       await settle();
-      await container.read(chatControllerProvider.notifier).sendPrescription(photo, 'x');
+      await container.read(chatControllerProvider.notifier).sendMessage('आज कौन सी दवा बाकी है?');
       expect(
-        container.read(chatControllerProvider).messages.last.textHi,
-        'पर्ची की जानकारी की जाँच बाकी है। स्वास्थ्यकर्मी द्वारा सत्यापन होने तक रिमाइंडर चालू नहीं किए जा सकते।',
+        container.read(chatControllerProvider).messages.last.text,
+        'आज की बाकी दवाइयाँ: रात 9:00 — Metformin 500 mg। दवा लेने के बाद दवाइयाँ टैब में “ले ली” दबाएँ।',
       );
     });
 
-    test('KNOWN ISSUE copied: text typed with the file is shown but never sent to Sehat Saathi', () async {
-      final container = makeContainer()..read(chatControllerProvider);
-      await settle();
-      await container.read(chatControllerProvider.notifier).sendPrescription(photo, 'Is this dose right?');
-      expect(container.read(chatControllerProvider).messages[1].text, 'Is this dose right?');
-      expect(api.turns, isEmpty);
-    });
-  });
-
-  group('medicine questions (App.tsx:1095-1136)', () {
-    test('an adherence question is answered on the phone; nothing is sent to Sehat Saathi', () async {
+    test('when the medicines cannot be loaded, the answer says so', () async {
+      medicines.onPlan = () => throw const MedicinesException(MedicinesFailure.network);
       final container = makeContainer()..read(chatControllerProvider);
       await settle();
       await container.read(chatControllerProvider.notifier).sendMessage('Which medicine is pending today?');
-
-      final state = container.read(chatControllerProvider);
-      expect(api.turns, isEmpty);
-      final answer = state.messages.last;
-      expect(answer.id, startsWith('local-prescription-'));
-      expect(answer.sender, 'vda');
-      expect(answer.agent, 'medication');
-      expect(answer.text, 'No confirmed medicine reminders are recorded for that day.');
-      expect(answer.audioAvailable, isTrue);
-      expect(state.isProcessing, isFalse);
-      expect(chime.played, ['start']);
+      expect(
+        container.read(chatControllerProvider).messages.last.text,
+        'Your medicines could not be loaded now. Please check Medicines in a while.',
+      );
+      expect(container.read(chatControllerProvider).isProcessing, isFalse);
     });
 
-    test('a medicine question asks Sehat Saathi to answer from the verified prescription', () async {
+    test('a patient with no approved list is told so', () async {
+      medicines.onPlan = () => const MedicinePlan();
+      medicines.onToday = () => const MedicinesToday(day: '2026-12-28');
+      final container = makeContainer()..read(chatControllerProvider);
+      await settle();
+      await container.read(chatControllerProvider.notifier).sendMessage('Which medicine is pending today?');
+      expect(container.read(chatControllerProvider).messages.last.text, 'You have no medicine list yet.');
+    });
+
+    test('a question about what to do with a dose goes to Sehat Saathi, without the old prescription flag', () async {
       final container = makeContainer()..read(chatControllerProvider);
       await settle();
       final controller = container.read(chatControllerProvider.notifier);
+      await controller.sendMessage('Should I take my pending medicine now?');
       await controller.sendMessage('Metformin kab leni hai?');
-      await controller.sendMessage('BP?');
-      expect(api.turns.map((t) => t.prescriptionContext), [true, false]);
+      expect(api.turns.map((t) => (t.text, t.prescriptionContext)), [
+        ('Should I take my pending medicine now?', false),
+        ('Metformin kab leni hai?', false),
+      ]);
+      expect(medicines.todayCalls, 0);
     });
 
-    test('a short follow-up counts only right after a message the app wrote about the prescription', () async {
+    test('"by mistake I marked it taken" changes nothing and points to Medicines', () async {
       final container = makeContainer()..read(chatControllerProvider);
       await settle();
-      final controller = container.read(chatControllerProvider.notifier);
-      await controller.sendMessage('aur ye?'); // after the greeting
-      await controller.sendMessage('Aaj ki kaunsi medicine pending hai?'); // answered on the phone
-      await controller.sendMessage('aur ye?'); // after that answer
-      await controller.sendMessage('aur ye?'); // after Sehat Saathi's answer
-      expect(api.turns.map((t) => t.prescriptionContext), [false, true, false]);
-    });
-
-    test('the retry after an expired session keeps the prescription flag', () async {
-      api.onTurn = (turn) {
-        if (turn.sessionId == 'session-1') throw VdaApiError('gone', 404, code: 'SESSION_EXPIRED');
-        return answerFor('fresh');
-      };
-      final container = makeContainer()..read(chatControllerProvider);
-      await settle();
-      await container.read(chatControllerProvider.notifier).sendMessage('Metformin kab leni hai?');
-      expect(api.turns.map((t) => (t.sessionId, t.prescriptionContext)), [('session-1', true), ('session-2', true)]);
+      await container.read(chatControllerProvider.notifier).sendMessage('By mistake I marked it taken');
+      expect(
+        container.read(chatControllerProvider).messages.last.text,
+        'In Medicines, tap “Not taken” for that time of day. I have not changed anything.',
+      );
+      expect(medicines.answers, isEmpty);
+      expect(api.turns, isEmpty);
     });
   });
 }

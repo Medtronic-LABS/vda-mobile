@@ -16,23 +16,23 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/message_bubble.d
 import 'package:sehat_saathi/features/chat/presentation/widgets/offline_banner.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
-import 'package:sehat_saathi/features/chat/presentation/widgets/todays_medicines_card.dart';
 import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/directions/application/place_reply.dart';
 import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/directions/presentation/widgets/nearest_centre_card.dart';
 import 'package:sehat_saathi/features/facilities/presentation/widgets/centre_actions.dart';
 import 'package:sehat_saathi/features/facilities/presentation/widgets/service_answer_card.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
+import 'package:sehat_saathi/features/medicines/presentation/widgets/due_now_card.dart';
 import 'package:sehat_saathi/features/prescriptions/presentation/rx_prescription_home.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/presentation/voice_status_rows.dart';
 
 /// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck and the SOS dial
-/// over everything. The deck's photo button opens the prescription photo screen. While the active prescription
-/// has reminders, the "Today's medicines" card sits above the messages.
+/// over everything. The deck's photo button opens the prescription photo screen. While medicines are due, their
+/// card sits above the messages.
 class ChatScreen extends ConsumerStatefulWidget {
-  const ChatScreen({super.key, required this.user, this.visible = true, this.onOpenMedicineReminders});
+  const ChatScreen({super.key, required this.user, this.visible = true, this.onOpenMedicines});
 
   final UserProfile user;
 
@@ -40,9 +40,8 @@ class ChatScreen extends ConsumerStatefulWidget {
   /// had closed, as in the PWA, which removes the chat tab (see VoiceController).
   final bool visible;
 
-  /// The "Today's medicines" card's "दवा रिमाइंडर / Manage": opens the reminder window, as the Medicines tab
-  /// does (`onOpenMedicineReminders`, App.tsx:1412).
-  final VoidCallback? onOpenMedicineReminders;
+  /// The due-now card's "See all medicines": the Medicines tab.
+  final VoidCallback? onOpenMedicines;
 
   @override
   ConsumerState<ChatScreen> createState() => _ChatScreenState();
@@ -52,9 +51,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
   final _scroll = ScrollController();
   bool _showSos = false;
 
-  /// Changes each time the chat tab is shown or hidden, so the medicines card starts fresh on each visit, as the
-  /// PWA builds the chat tab again (App.tsx:1394).
-  int _visit = 0;
   late final VoiceController _voice;
 
   @override
@@ -69,7 +65,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.didUpdateWidget(oldWidget);
     if (widget.visible != oldWidget.visible) {
       _tellVoice();
-      _visit++;
     }
   }
 
@@ -190,24 +185,15 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final controller = ref.read(chatControllerProvider.notifier);
     final voice = ref.watch(voiceControllerProvider);
     final directions = ref.watch(directionsControllerProvider);
-    final medicines = ref.watch(medicineRemindersControllerProvider.select((state) => state.snapshot));
-    final reminders = ref.read(medicineRemindersControllerProvider.notifier);
+    final dueNow = DueNowCard.dueSlots(ref.watch(medicinesControllerProvider)).isNotEmpty;
     ref.listen(chatControllerProvider, (_, _) => _scrollToBottom());
     ref.listen(voiceControllerProvider.select((voice) => voice.phase), (_, _) => _scrollToBottom());
     ref.listen(networkStatusProvider, (_, _) => _scrollToBottom());
 
     final wide = MediaQuery.sizeOf(context).width >= 640;
     final items = <Widget>[
-      // Only prescription-confirmed reminders saved on this phone appear here (VdaTab.tsx:638-639).
-      if (TodaysMedicinesCard.remindersOf(medicines).isNotEmpty)
-        TodaysMedicinesCard(
-          key: ValueKey('todays-medicines-$_visit'),
-          snapshot: medicines,
-          lang: lang,
-          onManage: () => widget.onOpenMedicineReminders?.call(),
-          onRecord: reminders.recordAdherence,
-          onSnooze: reminders.snooze,
-        ),
+      // Medicines due now, from the server's Today view (in place of the PWA's card of phone reminders).
+      if (dueNow) DueNowCard(onOpenMedicines: () => widget.onOpenMedicines?.call()),
       for (final (index, message) in chat.messages.indexed)
         _bubble(message, index, chat.messages, lang, voice, directions),
       if (network != NetworkState.online) OfflineBanner(state: network, lang: lang),

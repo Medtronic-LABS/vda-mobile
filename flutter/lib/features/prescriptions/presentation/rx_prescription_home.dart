@@ -6,12 +6,12 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
+import 'package:sehat_saathi/features/medicines/presentation/widgets/medicines_ui.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/prescriptions/presentation/rx_texts.dart';
-import 'package:sehat_saathi/features/reminders/presentation/widgets/medicines_ui.dart';
 
 /// Opens the prescription photo screen over the app (from the chat or the Medicines tab, once approved).
 Future<void> openRxPhotoScreen(BuildContext context) => Navigator.of(context).push(

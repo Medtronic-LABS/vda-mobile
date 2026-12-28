@@ -73,7 +73,7 @@ void main() {
       expect(find.text('हिन्दी'), findsOneWidget);
       expect(find.text('हिन्दी (Hindi)'), findsOneWidget);
       expect(find.text('MPIN बदलें'), findsOneWidget);
-      expect(find.text('स्थानीय दवा व पर्ची डेटा साफ़ करें'), findsOneWidget);
+      expect(find.text('स्थानीय दवा व पर्ची डेटा साफ़ करें'), findsNothing);
       expect(find.text('लॉग आउट (Sign Out)'), findsOneWidget);
     });
 
@@ -89,7 +89,7 @@ void main() {
       expect(find.text('ABHA: 91-1234-5678-9012'), findsOneWidget);
       expect(find.text('45 / F'), findsOneWidget);
       expect(find.text('English'), findsNWidgets(2)); // saved language box + language button
-      expect(find.text('Clear Local Prescription & Reminder Data'), findsOneWidget);
+      expect(find.text('Clear Local Prescription & Reminder Data'), findsNothing);
       expect(find.text('Sign Out'), findsOneWidget);
     });
 
@@ -312,7 +312,7 @@ void main() {
     });
   });
 
-  group('log out and clear data (ProfileTab.tsx:108-128)', () {
+  group('log out (ProfileTab.tsx:108-128)', () {
     testWidgets('log out asks first: Cancel stays signed in, OK signs out with the start chime', (tester) async {
       await pumpProfile(tester);
       await tester.tap(find.byKey(const Key('profile-logout')));
@@ -340,14 +340,12 @@ void main() {
       expect(find.text('साइन आउट नहीं हो पाया। कृपया फिर कोशिश करें।'), findsOneWidget);
     });
 
-    testWidgets('clear local data asks first, then plays the start chime', (tester) async {
+    testWidgets('no "clear local data" button: medicines are no longer kept on the phone (28 Dec 2026)', (
+      tester,
+    ) async {
       await pumpProfile(tester);
-      await tester.tap(find.byKey(const Key('profile-clear-data')));
-      await tester.pumpAndSettle();
-      expect(find.text('Clear all local prescriptions and medicine reminders from this phone?'), findsOneWidget);
-      await tester.tap(find.byKey(const Key('confirm-ok')));
-      await tester.pumpAndSettle();
-      expect(chime.played, ['start']);
+      expect(find.byKey(const Key('profile-clear-data')), findsNothing);
+      expect(find.byKey(const Key('profile-logout')), findsOneWidget);
     });
   });
 }

@@ -8,21 +8,20 @@ import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
-import 'package:sehat_saathi/features/chat/application/chat_controller.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
 import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
 import 'package:sehat_saathi/features/facilities/application/service_selection.dart';
 import 'package:sehat_saathi/features/facilities/presentation/facilities_tab.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
+import 'package:sehat_saathi/features/medicines/presentation/medicines_tab.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_photo_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/prescriptions/presentation/rx_prescription_home.dart';
+import 'package:sehat_saathi/features/prescriptions/presentation/rx_texts.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
-import 'package:sehat_saathi/features/reminders/presentation/medicine_reminders_screen.dart';
-import 'package:sehat_saathi/features/reminders/presentation/medicines_tab.dart';
 
 /// The bottom tabs that patients can reach today (PWA App.tsx:1488-1573).
 /// The Reports tab exists in the PWA but is switched off by a build flag, so it is not shown here either.
@@ -45,17 +44,10 @@ class AppShell extends ConsumerStatefulWidget {
 class _AppShellState extends ConsumerState<AppShell> {
   AppTab _active = AppTab.vda;
 
-  /// The full-screen reminder window over everything, tab bar included (`isMedicineRemindersOpen`, App.tsx:1378-1391).
-  bool _remindersOpen = false;
-
-  // Prescription status checks (App.tsx:722-748): once per patient and session, every 60 s while the app is
-  // visible, and each time it becomes visible again. The PWA has no other trigger yet (push comes later).
+  /// While no prescription is approved, or a photo sent is still waiting for the ANM, the reader is asked every
+  /// minute (app visible): the app opens, and the decision banner shows, soon after the ANM decides. Push
+  /// notifications will replace this later.
   static const _statusInterval = Duration(seconds: 60);
-  Timer? _statusTimer;
-  String? _checkedSessionKey;
-
-  /// While no prescription is approved, the reader is asked every minute (app visible), so the app opens by itself
-  /// soon after the CHO approves. Push notifications will replace this later.
   Timer? _rxTimer;
   late final AppLifecycleListener _lifecycle;
 
@@ -63,11 +55,31 @@ class _AppShellState extends ConsumerState<AppShell> {
   void initState() {
     super.initState();
     _lifecycle = AppLifecycleListener(onShow: _onAppShown);
+    // The medicines load once a prescription is approved (after the first frame when already approved: a provider
+    // may not change while the screen builds), again when the ANM approves a newer one while the app is open (its
+    // medicines and visits replace the old), and on each return to the app and each visit to the Medicines tab; the
+    // chat's due-now card uses them too.
     ref.listenManual(
-      chatControllerProvider.select((chat) => chat.sessionId),
-      (_, sessionId) => _onSessionChanged(sessionId),
-      fireImmediately: true,
+      rxStatusControllerProvider.select(
+        (status) => (locked: status.locked, active: status.photos.where((photo) => photo.active).firstOrNull?.id),
+      ),
+      (previous, next) {
+        if (next.locked) return;
+        final newlyApproved = previous == null || previous.locked;
+        final newerPrescription = previous?.active != null && previous!.active != next.active;
+        final medicines = ref.read(medicinesControllerProvider.notifier);
+        if (newerPrescription) {
+          unawaited(medicines.reload());
+        } else if (newlyApproved) {
+          unawaited(medicines.load());
+        }
+      },
     );
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !ref.read(rxStatusControllerProvider).locked) {
+        unawaited(ref.read(medicinesControllerProvider.notifier).load());
+      }
+    });
     // The hospitals and schemes load at sign-in and when the patient's area changes, even while the tab is closed
     // (App.tsx:337-342). Listening keeps that running.
     ref.listenManual(patientDirectoryControllerProvider, (_, _) {});
@@ -84,7 +96,9 @@ class _AppShellState extends ConsumerState<AppShell> {
       if (mounted) unawaited(_startPrescriptionCheck());
     });
     _rxTimer = Timer.periodic(_statusInterval, (_) {
-      if (_appVisible && ref.read(rxStatusControllerProvider).locked) {
+      final status = ref.read(rxStatusControllerProvider);
+      final waiting = status.photos.any((photo) => photo.state == RxPhotoState.received);
+      if (_appVisible && (status.locked || waiting)) {
         unawaited(ref.read(rxStatusControllerProvider.notifier).refresh());
       }
     });
@@ -108,24 +122,9 @@ class _AppShellState extends ConsumerState<AppShell> {
 
   @override
   void dispose() {
-    _statusTimer?.cancel();
     _rxTimer?.cancel();
     _lifecycle.dispose();
     super.dispose();
-  }
-
-  void _onSessionChanged(String? sessionId) {
-    _statusTimer?.cancel();
-    _statusTimer = null;
-    if (sessionId == null) return;
-    final key = '${widget.user.id}:$sessionId';
-    if (_checkedSessionKey != key) {
-      _checkedSessionKey = key;
-      _checkPrescriptionStatus();
-    }
-    _statusTimer = Timer.periodic(_statusInterval, (_) {
-      if (_appVisible) _checkPrescriptionStatus();
-    });
   }
 
   /// Like the PWA's `document.visibilityState === 'visible'`: on screen, even with a dialog over it.
@@ -134,42 +133,29 @@ class _AppShellState extends ConsumerState<AppShell> {
     return lifecycle == null || lifecycle == AppLifecycleState.resumed || lifecycle == AppLifecycleState.inactive;
   }
 
-  /// The app came back to the front: check the prescription (App.tsx:729-738) and read the profile again
+  /// The app came back to the front: check the prescription and today's medicines, and read the profile again
   /// (App.tsx:750-762), so a name or area changed elsewhere shows. A failed profile read is ignored.
   void _onAppShown() {
-    _checkPrescriptionStatus();
     unawaited(ref.read(rxStatusControllerProvider.notifier).refresh());
+    if (!ref.read(rxStatusControllerProvider).locked) unawaited(ref.read(medicinesControllerProvider.notifier).load());
     // Back from the phone's settings (location turned on, say), or after a while: where the phone is now.
     unawaited(ref.read(directionsControllerProvider.notifier).locate());
     unawaited(ref.read(authServiceProvider).refreshProfile().then<void>((_) {}, onError: (Object _) {}));
   }
 
-  /// A failed check is ignored; the next one tries again (App.tsx:742).
-  void _checkPrescriptionStatus() {
-    unawaited(
-      ref.read(prescriptionStatusControllerProvider.notifier).refresh().then<void>((_) {}, onError: (Object _) {}),
-    );
-  }
-
   void _select(AppTab tab) {
     ref.read(chimePlayerProvider).play('start'); // Every tab tap plays the start chime (App.tsx:1492).
     setState(() => _active = tab);
-  }
-
-  /// `openMedicineReminderConfiguration` (App.tsx:764-788): decides what the reminder screen shows, then opens it.
-  void _openReminders() {
-    unawaited(
-      ref.read(medicineRemindersControllerProvider.notifier).openReminderConfiguration().then<void>((open) {
-        if (open && mounted) setState(() => _remindersOpen = true);
-      }, onError: (Object _) {}),
-    );
+    if (tab == AppTab.reminders && !ref.read(rxStatusControllerProvider).locked) {
+      unawaited(ref.read(medicinesControllerProvider.notifier).load());
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final hi = ref.watch(languageProvider) == 'hi';
     final sessionPersisted = ref.read(authServiceProvider).isSessionPersisted;
-    final statusNotice = ref.watch(prescriptionStatusControllerProvider.select((status) => status.notice));
+    final decided = ref.watch(rxStatusControllerProvider.select((status) => status.decided));
     final unlocked = !ref.watch(rxStatusControllerProvider.select((status) => status.locked));
     final insets = MediaQuery.paddingOf(context);
 
@@ -191,11 +177,15 @@ class _AppShellState extends ConsumerState<AppShell> {
                     Column(
                       children: [
                         if (!sessionPersisted) const _SessionNotSavedBanner(),
-                        if (statusNotice != null && statusNotice.isNotEmpty)
+                        if (decided != null)
                           _PrescriptionStatusBanner(
-                            notice: statusNotice,
-                            hi: hi,
-                            onDismiss: () => ref.read(prescriptionStatusControllerProvider.notifier).dismiss(),
+                            texts: rxTextsFor(hi ? 'hi' : 'en'),
+                            photo: decided,
+                            onOpen: () {
+                              ref.read(rxStatusControllerProvider.notifier).dismissDecided();
+                              unawaited(openRxPhotoScreen(context));
+                            },
+                            onDismiss: () => ref.read(rxStatusControllerProvider.notifier).dismissDecided(),
                           ),
                         Expanded(
                           child: IndexedStack(
@@ -205,15 +195,12 @@ class _AppShellState extends ConsumerState<AppShell> {
                                 ChatScreen(
                                   user: widget.user,
                                   visible: _active == AppTab.vda,
-                                  onOpenMedicineReminders: _openReminders,
+                                  onOpenMedicines: () => _select(AppTab.reminders),
                                 )
                               else
                                 const RxPrescriptionHome(locked: true),
                               if (unlocked)
-                                MedicinesTab(
-                                  onOpenReminders: _openReminders,
-                                  onSendPrescription: () => unawaited(openRxPhotoScreen(context)),
-                                )
+                                MedicinesTab(onSendPrescription: () => unawaited(openRxPhotoScreen(context)))
                               else if (lockChatUntilApproved)
                                 RxLockedTab(onOpenPrescription: () => _select(AppTab.vda))
                               else
@@ -231,10 +218,6 @@ class _AppShellState extends ConsumerState<AppShell> {
                         _bottomBar(hi),
                       ],
                     ),
-                    if (_remindersOpen)
-                      Positioned.fill(
-                        child: MedicineRemindersScreen(onClose: () => setState(() => _remindersOpen = false)),
-                      ),
                   ],
                 ),
               ),
@@ -319,20 +302,26 @@ class _AppShellState extends ConsumerState<AppShell> {
   }
 }
 
-/// The green banner after a health worker's decision, with the same text as the chat message (App.tsx:1359-1367).
-/// KNOWN ISSUE #47 (copied): always green, even for a rejection. The button follows the current language;
-/// the notice keeps the language it was created in.
+/// The banner when the ANM decides on a photo while the app is open: the decision in the patient's words, "See"
+/// (the prescription screen, with the ANM's note) and "OK". Green for an approval, amber otherwise.
 class _PrescriptionStatusBanner extends StatelessWidget {
-  const _PrescriptionStatusBanner({required this.notice, required this.hi, required this.onDismiss});
+  const _PrescriptionStatusBanner({
+    required this.texts,
+    required this.photo,
+    required this.onOpen,
+    required this.onDismiss,
+  });
 
-  final String notice;
-  final bool hi;
+  final RxTexts texts;
+  final RxRecentPhoto photo;
+  final VoidCallback onOpen;
   final VoidCallback onDismiss;
 
-  static const _style = TextStyle(fontSize: 14, height: 20 / 14, color: Colors.white); // text-sm text-white
+  static const _style = TextStyle(fontSize: 15, height: 1.4, color: Colors.white);
 
   @override
   Widget build(BuildContext context) {
+    final approved = photo.state == RxPhotoState.checked;
     // role="status": screen readers announce it when it appears.
     return Semantics(
       container: true,
@@ -340,29 +329,53 @@ class _PrescriptionStatusBanner extends StatelessWidget {
       child: Container(
         key: const Key('prescription-status-banner'),
         width: double.infinity,
-        color: VdaColors.emerald900,
+        color: approved ? VdaColors.emerald900 : VdaColors.amber950,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
         child: Row(
           children: [
-            Expanded(child: Text(notice, style: _style)),
+            Expanded(child: Text(texts.stateBody(photo.state), style: _style)),
             const SizedBox(width: 8),
-            Semantics(
-              button: true,
-              child: GestureDetector(
-                key: const Key('prescription-status-dismiss'),
-                behavior: HitTestBehavior.opaque,
-                onTap: onDismiss,
-                child: Text(
-                  hi ? 'ठीक है' : 'Dismiss',
-                  style: _style.copyWith(decoration: TextDecoration.underline, decorationColor: Colors.white),
-                ),
-              ),
-            ),
+            _BannerButton(key: const Key('prescription-status-open'), label: texts.seeStatus, onTap: onOpen),
+            _BannerButton(key: const Key('prescription-status-dismiss'), label: texts.ok, onTap: onDismiss),
           ],
         ),
       ),
     );
   }
+}
+
+class _BannerButton extends StatelessWidget {
+  const _BannerButton({super.key, required this.label, required this.onTap});
+
+  final String label;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    button: true,
+    child: GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 48, minWidth: 48),
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              label,
+              style: const TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+                decoration: TextDecoration.underline,
+                decorationColor: Colors.white,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 /// Shown when the login could only be kept in memory (secure storage failed). Hindi only, as in the PWA

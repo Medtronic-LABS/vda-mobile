@@ -113,7 +113,7 @@ class RxPhotoController extends Notifier<RxCaptureState> {
       switch (result) {
         case RxUploaded():
           state = const RxCaptureState(step: RxPhotoStep.sent);
-          unawaited(ref.read(rxStatusControllerProvider.notifier).refresh());
+          unawaited(ref.read(rxStatusControllerProvider.notifier).refreshAfterUpload());
         case RxRetake(:final problems):
           state = RxCaptureState(step: RxPhotoStep.retake, problems: problems);
       }

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
@@ -104,5 +106,95 @@ void main() {
     final controller = c.read(rxStatusControllerProvider.notifier);
     await Future.wait([controller.refresh(), controller.refresh()]);
     expect(api.statusCalls, 1);
+  });
+
+  test('a caller that asks while a check runs waits for that same check', () async {
+    final wait = Completer<RxStatus>();
+    api.onStatus = () => wait.future;
+    final c = container();
+    final controller = c.read(rxStatusControllerProvider.notifier);
+    final first = controller.refresh();
+    var secondDone = false;
+    final second = controller.refresh().then((_) => secondDone = true);
+    await Future<void>.delayed(Duration.zero);
+    expect(secondDone, isFalse);
+    wait.complete(const RxStatus(approved: true, photos: []));
+    await Future.wait([first, second]);
+    expect(api.statusCalls, 1);
+    expect(c.read(rxStatusControllerProvider).locked, isFalse);
+  });
+
+  test('after a photo is sent, a check that began before it is waited for and a new one runs', () async {
+    final wait = Completer<RxStatus>();
+    api.onStatus = () => wait.future;
+    final c = container();
+    final controller = c.read(rxStatusControllerProvider.notifier);
+    final olderCheck = controller.refresh();
+    final afterUpload = controller.refreshAfterUpload();
+    await Future<void>.delayed(Duration.zero);
+    wait.complete(const RxStatus(approved: true, photos: []));
+    api.onStatus = () => const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.received)]);
+    await Future.wait([olderCheck, afterUpload]);
+    expect(api.statusCalls, 2);
+    expect(c.read(rxStatusControllerProvider).latest?.id, 9);
+  });
+
+  group('a decision while the app is open (the banner)', () {
+    const waiting = RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.received)]);
+
+    test('a photo waiting at the last check and decided now is the decision', () async {
+      api.onStatus = () => waiting;
+      final c = container();
+      final controller = c.read(rxStatusControllerProvider.notifier);
+      await controller.refresh();
+      expect(c.read(rxStatusControllerProvider).decided, isNull);
+
+      api.onStatus = () => const RxStatus(
+        approved: true,
+        photos: [RxRecentPhoto(id: 9, state: RxPhotoState.sendClearer, note: 'Blurred')],
+      );
+      await controller.refresh();
+      final decided = c.read(rxStatusControllerProvider).decided;
+      expect(decided?.id, 9);
+      expect(decided?.state, RxPhotoState.sendClearer);
+      expect(decided?.note, 'Blurred');
+    });
+
+    test('a photo already decided at the first check is not a decision of this run', () async {
+      api.onStatus = () =>
+          const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true)]);
+      final c = container();
+      await c.read(rxStatusControllerProvider.notifier).refresh();
+      expect(c.read(rxStatusControllerProvider).decided, isNull);
+    });
+
+    test('the decision stays through later checks until dismissed, and does not come back', () async {
+      api.onStatus = () => waiting;
+      final c = container();
+      final controller = c.read(rxStatusControllerProvider.notifier);
+      await controller.refresh();
+      api.onStatus = () =>
+          const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true)]);
+      await controller.refresh();
+      await controller.refresh();
+      expect(c.read(rxStatusControllerProvider).decided?.id, 9);
+
+      controller.dismissDecided();
+      await controller.refresh();
+      expect(c.read(rxStatusControllerProvider).decided, isNull);
+    });
+
+    test('a failed check in between keeps the photo waiting, so the decision is still seen', () async {
+      api.onStatus = () => waiting;
+      final c = container();
+      final controller = c.read(rxStatusControllerProvider.notifier);
+      await controller.refresh();
+      api.onStatus = () => throw const RxApiException(RxFailure.network);
+      await controller.refresh();
+      api.onStatus = () =>
+          const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.talkToAnm)]);
+      await controller.refresh();
+      expect(c.read(rxStatusControllerProvider).decided?.state, RxPhotoState.talkToAnm);
+    });
   });
 }

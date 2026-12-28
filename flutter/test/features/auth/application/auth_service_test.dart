@@ -79,6 +79,8 @@ void main() {
       expect(ApiClient.timeoutFor('http://x/api/v1/voice/stt'), const Duration(seconds: 45));
       expect(ApiClient.timeoutFor('http://x/api/v1/rx/uploads'), const Duration(seconds: 90));
       expect(ApiClient.timeoutFor('http://x/api/v1/rx/patient/login'), const Duration(seconds: 20));
+      expect(ApiClient.timeoutFor('http://x/api/v1/rx/patient/prescriptions'), const Duration(seconds: 20));
+      expect(ApiClient.timeoutFor('http://x/api/v1/rx/patient/today'), const Duration(seconds: 20));
     });
   });
 
@@ -476,11 +478,11 @@ void main() {
     });
   });
 
-  test("logout forgets the token and removes this patient's cached chat session and prescription keys", () async {
+  test("logout forgets the token and removes this patient's cached session, village and approval", () async {
     SharedPreferences.setMockInitialValues({
       'vda-active-session:user-1': 'session-1',
-      'vda-prescription-status:user-1': '{}',
-      'vda-prescription-notice:user-1': '{}',
+      'vda-directions-village:user-1': 'Sikri',
+      'vda-rx-approved:user-1': '1',
       'vda-active-session:user-2': 'session-2',
       'vda-auto-voice': 'on',
     });
@@ -546,26 +548,6 @@ void main() {
       await expectLater(setup.service.refreshProfile(), throwsA(isA<AuthException>()));
       expect(setup.service.currentUser?.fullName, 'Test Patient');
       expect(setup.service.isAuthenticated, isTrue);
-    });
-  });
-
-  group('medicine alarms when the patient changes (auth.service.ts:134, :164)', () {
-    test("logout stops this patient's alarms first", () async {
-      final setup = TestAuthSetup((_) => jsonReply(200, authJson()));
-      await setup.service.login(_phone, '2580');
-      await setup.service.logout();
-      expect(setup.suspendedAlarms, [('user-1', 1)]);
-    });
-
-    test("a different patient signing in stops the previous patient's alarms; the same patient does not", () async {
-      var userId = 'user-1';
-      final setup = TestAuthSetup((_) => jsonReply(200, authJson(userId: userId)));
-      await setup.service.login(_phone, '2580');
-      await setup.service.login(_phone, '2580');
-      expect(setup.suspendedAlarms, isEmpty);
-      userId = 'user-2';
-      await setup.service.login('9000000002', '2580');
-      expect(setup.suspendedAlarms.map((call) => call.$1), ['user-1']);
     });
   });
 }

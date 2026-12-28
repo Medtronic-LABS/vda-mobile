@@ -13,16 +13,20 @@ import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
 import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
+import 'package:sehat_saathi/features/medicines/data/medicines_api.dart';
+import 'package:sehat_saathi/features/medicines/domain/medicine_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 import '../../../helpers/test_fakes.dart';
 import '../../directions/directions_samples.dart';
 
 void main() {
   late FakeChatApi api;
-  late FakePrescriptionApi prescriptions;
+  late FakeMedicinesApi medicines;
+  late RecordingChimePlayer chime;
+  late int medicinesOpened;
   late FakeRxApi rxApi;
   late FakePrescriptionCamera camera;
   late FakeDirectionsApi directions;
@@ -40,10 +44,9 @@ void main() {
           authServiceProvider.overrideWithValue(FakeAuthService()),
           chatApiProvider.overrideWithValue(api),
           sessionStoreProvider.overrideWithValue(MemorySessionStore()),
-          chimePlayerProvider.overrideWithValue(RecordingChimePlayer()),
+          chimePlayerProvider.overrideWithValue(chime),
           languageProvider.overrideWith(() => FixedLanguageController(lang)),
-          prescriptionApiProvider.overrideWithValue(prescriptions),
-          reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+          medicinesApiProvider.overrideWithValue(medicines),
           rxApiProvider.overrideWithValue(rxApi),
           prescriptionCameraProvider.overrideWithValue(camera),
           prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
@@ -51,7 +54,9 @@ void main() {
           deviceLocationProvider.overrideWithValue(location),
         ],
         child: MaterialApp(
-          home: Scaffold(body: ChatScreen(user: user)),
+          home: Scaffold(
+            body: ChatScreen(user: user, onOpenMedicines: () => medicinesOpened++),
+          ),
         ),
       ),
     );
@@ -60,7 +65,9 @@ void main() {
 
   setUp(() {
     api = FakeChatApi();
-    prescriptions = FakePrescriptionApi();
+    medicines = FakeMedicinesApi(plan: samplePlan(), today: sampleToday());
+    chime = RecordingChimePlayer();
+    medicinesOpened = 0;
     rxApi = FakeRxApi();
     camera = FakePrescriptionCamera();
     directions = FakeDirectionsApi();
@@ -300,7 +307,6 @@ void main() {
       await tester.tap(find.byKey(const Key('rx-back')));
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('rx-home')), findsNothing);
-      expect(prescriptions.uploads, isEmpty);
     });
 
     testWidgets('a photo taken there goes to the reader, not to the chat', (tester) async {
@@ -315,7 +321,6 @@ void main() {
 
       expect(rxApi.uploads, hasLength(1));
       expect(find.byKey(const Key('rx-sent')), findsOneWidget);
-      expect(prescriptions.uploads, isEmpty);
       expect(api.turns, isEmpty, reason: 'nothing is said in the chat');
 
       await tester.tap(find.byKey(const Key('rx-back')));
@@ -324,6 +329,62 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(const Key('rx-sent')), findsNothing, reason: 'the next visit starts clean');
       expect(find.byKey(const Key('rx-take-photo')), findsOneWidget);
+    });
+  });
+
+  group('medicines due now, at the top of the chat (28 Dec 2026, from the server\'s Today view)', () {
+    Future<void> loadMedicines(WidgetTester tester) async {
+      final container = ProviderScope.containerOf(tester.element(find.byType(ChatScreen)));
+      await container.read(medicinesControllerProvider.notifier).load();
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('a time that is due shows its medicines and buttons; the later one is not shown', (tester) async {
+      await pumpChat(tester);
+      expect(find.byKey(const Key('chat-due-now')), findsNothing, reason: 'nothing loaded yet');
+      await loadMedicines(tester);
+
+      expect(find.byKey(const Key('chat-due-now')), findsOneWidget);
+      expect(find.byKey(const Key('slot-morning')), findsOneWidget);
+      expect(find.byKey(const Key('slot-night')), findsNothing, reason: 'not due yet');
+      expect(find.text('Amlodipine 5 mg'), findsOneWidget);
+      expect(find.text('Metformin 500 mg'), findsOneWidget);
+    });
+
+    testWidgets('"Taken" sends the answer with the chime, and the card goes away', (tester) async {
+      await pumpChat(tester);
+      await loadMedicines(tester);
+      medicines.onToday = () => sampleToday(morning: DoseResponse.taken);
+      await tester.tap(find.byKey(const Key('slot-morning-taken')));
+      await tester.pumpAndSettle();
+
+      expect(medicines.answers.single.slot, DoseSlot.morning);
+      expect(medicines.answers.single.response, DoseResponse.taken);
+      expect(medicines.answers.single.day, '2026-12-28');
+      expect(chime.played, contains('success'));
+      expect(find.byKey(const Key('chat-due-now')), findsNothing);
+    });
+
+    testWidgets('"See all medicines" opens the Medicines tab', (tester) async {
+      await pumpChat(tester);
+      await loadMedicines(tester);
+      await tester.tap(find.byKey(const Key('chat-due-now-open')));
+      expect(medicinesOpened, 1);
+    });
+
+    testWidgets('a failed answer says so on the card, and the buttons work again', (tester) async {
+      await pumpChat(tester);
+      await loadMedicines(tester);
+      medicines.answerError = const MedicinesException(MedicinesFailure.network);
+      await tester.tap(find.byKey(const Key('slot-morning-later')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('slot-morning-failed')), findsOneWidget);
+      medicines.answerError = null;
+      await tester.tap(find.byKey(const Key('slot-morning-later')));
+      await tester.pumpAndSettle();
+      expect(medicines.answers.single.response, DoseResponse.later);
+      expect(find.byKey(const Key('slot-morning-failed')), findsNothing);
     });
   });
 }
