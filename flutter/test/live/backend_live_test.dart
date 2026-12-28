@@ -1,7 +1,7 @@
 // Live end-to-end check of the Flutter data layer against a REAL backend (not fakes).
 //
 // Skipped unless a backend is given. Run against the local backend with a synthetic test account:
-//   flutter test test/live --dart-define=LIVE_BACKEND=http://127.0.0.1:3000 \
+//   flutter test test/live --dart-define=LIVE_BACKEND=http://127.0.0.1:8000 \
 //       --dart-define=LIVE_PHONE=<test phone> --dart-define=LIVE_MPIN=<test mPIN> \
 //       --dart-define=LIVE_WRONG_PIN_PHONE=<account kept for wrong-PIN tests>
 // Voice: LIVE_VOICE_OUT=<file> saves the spoken answer; LIVE_VOICE_M4A=<file> sends a recording (mono AAC .m4a,
@@ -15,9 +15,9 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sehat_saathi/core/network/api_client.dart';
-import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/features/auth/application/auth_service.dart';
 import 'package:sehat_saathi/features/auth/data/auth_api.dart';
+import 'package:sehat_saathi/features/auth/domain/auth_rules.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
 import 'package:sehat_saathi/features/voice/data/voice_api.dart';
@@ -48,7 +48,7 @@ void main() {
       expect(user.id, isNotEmpty);
       expect(storage.saved?.accessToken, isNotEmpty);
       // ignore: avoid_print
-      print('LOGIN ok: patient id ${user.id.substring(0, 8)}..., language ${user.language}');
+      print('LOGIN ok: patient id ${user.id}, language ${user.language}');
 
       final sessionId = await chat.createPatientSession(user.language);
       expect(sessionId, isNotNull);
@@ -142,9 +142,9 @@ void main() {
     timeout: const Timeout(Duration(minutes: 5)),
   );
 
-  // Uses a separate account kept for wrong-PIN tests, so the main test account is never locked
-  // (5 wrong PINs lock an account for 15 minutes). One wrong attempt per run.
-  test('live: a wrong mPIN is refused with the same message as the PWA, and nothing is saved', () async {
+  // Uses a separate account kept for wrong-MPIN tests, so the main test account is never locked
+  // (5 wrong MPINs lock an account for 15 minutes). One wrong attempt per run.
+  test('live: a wrong MPIN is refused as "wrong number or MPIN", and nothing is saved', () async {
     final client = ApiClient(_backend);
     final storage = MemoryTokenStorage();
     final auth = AuthService(api: AuthApi(client), client: client, storage: storage);
@@ -157,8 +157,7 @@ void main() {
     }
     // ignore: avoid_print
     print('WRONG PIN: ${caught.runtimeType} "$caught", saved login: ${storage.saved}');
-    // KNOWN ISSUE #2 (copied): the PWA shows this English text because it reads a top-level `message`.
-    expect(caught, isA<AppException>().having((e) => e.message, 'message', 'Login failed with status 401'));
+    expect(caught, isA<AuthException>().having((e) => e.failure, 'failure', AuthFailure.wrongNumberOrMpin));
     expect(storage.saved, isNull);
     expect(auth.isAuthenticated, isFalse);
   }, skip: _backend.isEmpty || _wrongPinPhone.isEmpty ? 'Set LIVE_BACKEND and LIVE_WRONG_PIN_PHONE' : null);

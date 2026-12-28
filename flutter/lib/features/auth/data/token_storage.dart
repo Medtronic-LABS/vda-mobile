@@ -5,10 +5,8 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 
-/// Saves the login on the phone (PWA `authTokenStorage`, vda-mobile/src/services/auth-token-storage.ts).
-///
-/// - Phone: the full credentials JSON, encrypted (Android Keystore / iOS Keychain).
-/// - Web: only the short-lived access token, never the refresh token (same rule as the PWA, line 30-33).
+/// Saves the sign-in token on the phone, encrypted (Android Keystore / iOS Keychain), under the PWA's key
+/// (vda-mobile/src/services/auth-token-storage.ts). The web preview keeps the bare token.
 class TokenStorage {
   TokenStorage([FlutterSecureStorage? storage]) : _storage = storage ?? const FlutterSecureStorage();
 

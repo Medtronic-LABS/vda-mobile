@@ -118,7 +118,7 @@ void main() {
     await tester.tap(find.byKey(const Key('tab-profile')));
     await tester.pumpAndSettle();
     expect(find.text('मेरी प्रोफ़ाइल'), findsOneWidget);
-    expect(find.text('+91 9876543210'), findsOneWidget);
+    expect(find.text('+91 9000000001'), findsOneWidget);
   });
 
   testWidgets('no warning banner when the login was saved securely', (tester) async {

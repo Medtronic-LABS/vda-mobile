@@ -7,22 +7,41 @@ import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/language_controller.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
-import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/core/widgets/input_box.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/auth/domain/auth_rules.dart';
 import 'package:sehat_saathi/features/auth/domain/location_options.dart';
+import 'package:sehat_saathi/features/auth/presentation/auth_texts.dart';
 
-/// The edit-profile form over the Profile tab (ProfileTab.tsx:285-412). It covers the tab area only;
-/// the bottom tabs stay visible, as in the PWA.
+/// The edit-profile form (ProfileTab.tsx:285-412), saved with `POST /rx/patient/profile`.
 ///
-/// KNOWN ISSUE #40 (copied): the field labels, "Saving..." and the age error are English only in the PWA.
+/// Over the Profile tab it covers the tab area only; the bottom tabs stay visible, as in the PWA. Without
+/// [onClose] it is the one-time "complete your details" form for an account made before profiles: no Cancel,
+/// with [intro] above and [footer] (sign out) below.
 class EditProfileOverlay extends ConsumerStatefulWidget {
-  const EditProfileOverlay({super.key, required this.user, required this.texts, required this.onClose});
+  const EditProfileOverlay({
+    super.key,
+    required this.user,
+    required this.texts,
+    required this.onClose,
+    this.title,
+    this.intro,
+    this.saveLabel,
+    this.footer,
+  });
 
   final UserProfile user;
   final Map<String, String> texts;
-  final VoidCallback onClose;
+  final VoidCallback? onClose;
+
+  /// Defaults to "प्रोफ़ाइल बदलें / Edit Profile".
+  final String? title;
+  final String? intro;
+
+  /// Defaults to "परिवर्तन सहेजें / Save Changes".
+  final String? saveLabel;
+  final Widget? footer;
 
   @override
   ConsumerState<EditProfileOverlay> createState() => _EditProfileOverlayState();
@@ -32,7 +51,7 @@ class EditProfileOverlay extends ConsumerStatefulWidget {
 const _boxHeight = 34.0;
 
 class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
-  // Starting values and defaults from ProfileTab.tsx:63-68 (KNOWN ISSUE #39: default Haryana / Gurugram).
+  // Starting values from the profile; Haryana / Faridabad when it has none (the pilot; was Gurugram, #39).
   late final _name = TextEditingController(text: widget.user.fullName);
   late final _age = TextEditingController(text: widget.user.age > 0 ? '${widget.user.age}' : '');
   late final _abha = TextEditingController(text: widget.user.abhaNumber ?? '');
@@ -41,7 +60,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
   final _abhaFocus = FocusNode();
   late String _gender = widget.user.gender.isNotEmpty ? widget.user.gender : 'male';
   late String _state = widget.user.state.isNotEmpty ? widget.user.state : 'Haryana';
-  late String _district = widget.user.district.isNotEmpty ? widget.user.district : 'Gurugram';
+  late String _district = widget.user.district.isNotEmpty ? widget.user.district : 'Faridabad';
   bool _busy = false;
   String? _error;
 
@@ -64,43 +83,42 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
     _district = districtsFor(state).first;
   });
 
-  /// ProfileTab.tsx:76-106.
+  /// ProfileTab.tsx:76-106, with the server's own checks first.
   Future<void> _save() async {
     if (_busy) return;
-    // The browser's `required` check. Expected difference: its bubble is shown in the error box instead.
-    if (_name.text.isEmpty || _age.text.isEmpty) {
-      setState(() => _error = 'Please fill out this field.');
-      return;
-    }
     final chime = ref.read(chimePlayerProvider);
-    final language = ref.read(languageProvider); // the current screen language (ProfileTab.tsx:93)
+    final hi = ref.read(languageProvider) == 'hi';
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
+      final name = _name.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (name.length < 2) throw const AuthException(AuthFailure.name);
       final age = int.tryParse(_age.text);
-      if (age == null || age < 1 || age > 120) throw AppException('Please enter a valid age (1-120)');
-      final abha = _abha.text.trim();
+      if (age == null || age < 1 || age > 120) throw const AuthException(AuthFailure.age);
+      final abha = cleanAbha(_abha.text);
+      if (abha == null) throw const AuthException(AuthFailure.abha);
       await ref
           .read(authControllerProvider.notifier)
           .updateProfile(
             ProfileUpdate(
-              fullName: _name.text.trim(),
+              fullName: name,
               age: age,
               gender: _gender,
               state: _state,
               district: _district,
-              language: language,
-              // KNOWN ISSUE #43 (copied): an emptied ABHA box is left out of the save (ProfileTab.tsx:94), and the
-              // backend keeps the old number when the field is missing, so a patient cannot remove their ABHA number.
+              // The current screen language (ProfileTab.tsx:93): the chat answers in it.
+              language: ref.read(languageProvider),
+              // An emptied box removes the number (it was kept before, KNOWN ISSUE #43).
               abhaNumber: abha.isEmpty ? null : abha,
+              setAbha: true,
             ),
           );
       chime.play('success');
-      widget.onClose();
+      widget.onClose?.call();
     } catch (error) {
-      if (mounted) setState(() => _error = userMessageOf(error, fallback: 'Failed to update profile'));
+      if (mounted) setState(() => _error = authErrorText(error, hi: hi));
       chime.play('error'); // KNOWN ISSUE #4 (copied): plays the success tone.
     } finally {
       if (mounted) setState(() => _busy = false);
@@ -124,9 +142,14 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     _header(),
+                    if (widget.intro case final intro?) ...[
+                      const SizedBox(height: 12),
+                      Text(intro, style: const TextStyle(fontSize: 13, height: 1.5, color: VdaColors.slate300)),
+                    ],
                     if (error != null) ...[const SizedBox(height: 16), _ErrorBox(error)],
                     const SizedBox(height: 16),
                     ..._form(),
+                    if (widget.footer case final footer?) ...[const SizedBox(height: 16), footer],
                   ],
                 ),
               ),
@@ -149,36 +172,37 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
           const SizedBox(width: 6),
           Expanded(
             child: Text(
-              t['editProfile']!,
+              widget.title ?? t['editProfile']!,
               style: const TextStyle(fontSize: 14, height: 20 / 14, fontWeight: FontWeight.w700, color: Colors.white),
             ),
           ),
-          Semantics(
-            button: true,
-            child: GestureDetector(
-              key: const Key('edit-profile-cancel'),
-              onTap: widget.onClose,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                decoration: BoxDecoration(color: VdaColors.slate800, borderRadius: BorderRadius.circular(8)),
-                child: Text(
-                  t['cancel']!,
-                  style: const TextStyle(fontSize: 12, height: 16 / 12, color: VdaColors.slate300),
+          if (widget.onClose case final onClose?)
+            Semantics(
+              button: true,
+              child: GestureDetector(
+                key: const Key('edit-profile-cancel'),
+                onTap: onClose,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(color: VdaColors.slate800, borderRadius: BorderRadius.circular(8)),
+                  child: Text(
+                    t['cancel']!,
+                    style: const TextStyle(fontSize: 12, height: 16 / 12, color: VdaColors.slate300),
+                  ),
                 ),
               ),
             ),
-          ),
         ],
       ),
     );
   }
 
   List<Widget> _form() => [
-    _labelled('Full Name', _textField(_name, _nameFocus, key: 'edit-name')),
+    _labelled(t['fullName']!, _textField(_name, _nameFocus, key: 'edit-name')),
     const SizedBox(height: 12),
     _pair(
       _labelled(
-        'Age',
+        t['age']!,
         _textField(
           _age,
           _ageFocus,
@@ -189,7 +213,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
         ),
       ),
       _labelled(
-        'Gender',
+        t['gender']!,
         _FormSelect(
           key: const Key('edit-gender'),
           value: _gender,
@@ -201,7 +225,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
     const SizedBox(height: 12),
     _pair(
       _labelled(
-        'State',
+        t['state']!,
         _FormSelect(
           key: const Key('edit-state'),
           value: _state,
@@ -210,7 +234,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
         ),
       ),
       _labelled(
-        'District',
+        t['district']!,
         _FormSelect(
           key: const Key('edit-district'),
           value: _district,
@@ -220,10 +244,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
       ),
     ),
     const SizedBox(height: 12),
-    _labelled(
-      'ABHA Number (Optional)',
-      _textField(_abha, _abhaFocus, key: 'edit-abha', hint: '98-XXXX-XXXX-XXXX', mono: true),
-    ),
+    _labelled(t['abha']!, _textField(_abha, _abhaFocus, key: 'edit-abha', hint: '98-XXXX-XXXX-XXXX', mono: true)),
     const SizedBox(height: 20), // space-y-3 + pt-2
     _saveButton(),
   ];
@@ -286,7 +307,7 @@ class _EditProfileOverlayState extends ConsumerState<EditProfileOverlay> {
             padding: const EdgeInsets.symmetric(vertical: 12),
             decoration: BoxDecoration(color: VdaColors.emerald500, borderRadius: BorderRadius.circular(12)),
             child: Text(
-              _busy ? 'Saving...' : t['saveChanges']!,
+              _busy ? t['saving']! : (widget.saveLabel ?? t['saveChanges']!),
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 12,

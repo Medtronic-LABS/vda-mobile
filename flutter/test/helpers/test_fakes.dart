@@ -141,11 +141,11 @@ TurnResult answerFor(
   nearbyFacilities: facilities,
 );
 
-/// Answers HTTP calls without a network. The handler decides the reply for each request.
+/// Answers HTTP calls without a network. The handler decides the reply for each request (it may wait).
 class FakeHttpAdapter implements HttpClientAdapter {
   FakeHttpAdapter(this.handler);
 
-  final ResponseBody Function(RequestOptions request) handler;
+  final FutureOr<ResponseBody> Function(RequestOptions request) handler;
   final List<RequestOptions> requests = [];
 
   @override
@@ -155,7 +155,7 @@ class FakeHttpAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
-    return handler(options);
+    return await handler(options);
   }
 
   @override
@@ -191,22 +191,25 @@ class RecordingChimePlayer implements ChimePlayer {
   void play(String type) => played.add(type);
 }
 
-Map<String, dynamic> userJson({String id = 'user-1', String language = 'hi'}) => {
+/// A patient as `GET /rx/patient/me` sends it (made-up test data). The server's ids are numbers; [id] is sent as
+/// given, so 'user-1' stays readable in tests.
+Map<String, dynamic> userJson({Object id = 'user-1', String language = 'hi', bool profileComplete = true}) => {
   'id': id,
-  'phone': '9876543210',
-  'fullName': 'Test Patient',
+  'name': 'Test Patient',
+  'phone': '9000000001',
   'age': 45,
   'gender': 'male',
   'state': 'Haryana',
   'district': 'Faridabad',
   'language': language,
+  'abha_number': null,
+  'profile_complete': profileComplete,
 };
 
-Map<String, dynamic> authJson({String token = 'access-1', String? refreshToken = 'refresh-1', String? userId}) => {
+/// The answer to `POST /rx/patient/login` and `/signup`.
+Map<String, dynamic> authJson({String token = 'access-1', Object? userId}) => {
   'token': token,
-  'refreshToken': ?refreshToken,
-  'expiresAt': DateTime.now().add(const Duration(hours: 12)).toUtc().toIso8601String(),
-  'user': userJson(id: userId ?? 'user-1'),
+  'patient': userJson(id: userId ?? 'user-1'),
 };
 
 /// A login service for screen tests: answers at once, no network. Records what it was asked.
@@ -215,7 +218,7 @@ class FakeAuthService extends AuthService {
 
   FakeAuthService._(ApiClient client) : super(api: AuthApi(client), client: client, storage: MemoryTokenStorage());
 
-  final List<(String phone, String pin)> logins = [];
+  final List<(String phone, String mpin)> logins = [];
   final List<SignupRequest> signups = [];
 
   /// Set to false to test the "login not saved securely" banner.
@@ -224,21 +227,38 @@ class FakeAuthService extends AuthService {
   @override
   bool get isSessionPersisted => persisted;
 
-  /// When set, login fails with this error (for example the server refusing a wrong PIN).
+  /// When set, login fails with this error (for example the server refusing a wrong MPIN).
   Object? loginError;
 
   @override
-  Future<UserProfile> login(String phone, String pin) async {
-    logins.add((phone, pin));
+  Future<UserProfile> login(String phone, String mpin) async {
+    logins.add((phone, mpin));
     final error = loginError;
     if (error != null) throw error;
     return UserProfile.fromJson(userJson());
   }
 
+  /// When set, sign-up fails with this error (for example a number already registered).
+  Object? signupError;
+
   @override
   Future<UserProfile> signup(SignupRequest request) async {
     signups.add(request);
+    final error = signupError;
+    if (error != null) throw error;
     return UserProfile.fromJson(userJson());
+  }
+
+  final List<(String current, String next)> mpinChanges = [];
+
+  /// When set, changing the MPIN fails with this error.
+  Object? changeMpinError;
+
+  @override
+  Future<void> changeMpin(String current, String next) async {
+    mpinChanges.add((current, next));
+    final error = changeMpinError;
+    if (error != null) throw error;
   }
 
   /// True once something signed the patient out (for example after a 401).
@@ -293,7 +313,7 @@ class FakeAuthService extends AuthService {
 
 /// An AuthService wired to a fake network and in-memory storage.
 class TestAuthSetup {
-  TestAuthSetup(ResponseBody Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
+  TestAuthSetup(FutureOr<ResponseBody> Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
     client = ApiClient('http://test', dio: Dio()..httpClientAdapter = adapter);
     service = AuthService(
       api: AuthApi(client),

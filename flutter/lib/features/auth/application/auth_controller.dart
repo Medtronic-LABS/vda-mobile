@@ -52,7 +52,7 @@ class AuthController extends Notifier<AuthState> {
 
   AuthService get _service => ref.read(authServiceProvider);
 
-  /// Called by the service when the patient changes, e.g. signed out because a refresh was rejected.
+  /// Called by the service when the patient changes, e.g. signed out because the server refused the token.
   void _onUserChanged(UserProfile? user) {
     if (user != null) {
       state = AuthState(AuthPhase.signedIn, user);
@@ -79,8 +79,11 @@ class AuthController extends Notifier<AuthState> {
     state = const AuthState(AuthPhase.signedOut);
   }
 
-  /// Saves the Profile tab's changes. The service then reports the new profile, which updates [state].
+  /// Saves profile changes. The service then reports the new profile, which updates [state].
   Future<UserProfile> updateProfile(ProfileUpdate update) => _service.updateProfile(update);
+
+  /// Changes the MPIN and signs in again with it (see [AuthService.changeMpin]).
+  Future<void> changeMpin(String current, String next) => _service.changeMpin(current, next);
 }
 
 final authControllerProvider = NotifierProvider<AuthController, AuthState>(AuthController.new);

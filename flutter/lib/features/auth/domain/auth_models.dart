@@ -1,8 +1,10 @@
-// Login data shapes, matching the PWA types (vda-mobile/src/types/index.ts:5-16, services/api.ts:40-65).
+// The patient's account, as the backend's patient sign-in sends it (`/api/v1/rx/patient/...`, Akash's API
+// reference of 28 Dec 2026). Mobile number + MPIN is the app's only sign-in.
 
 /// UI language rule (PWA `toUiLang`, utils/i18n.ts:415): only 'en' stays English; anything else is Hindi.
 String toUiLang(String? lang) => lang == 'en' ? 'en' : 'hi';
 
+/// The signed-in patient with the profile (`patient` in the sign-up and sign-in answers, `GET /rx/patient/me`).
 class UserProfile {
   const UserProfile({
     required this.id,
@@ -14,43 +16,58 @@ class UserProfile {
     required this.district,
     required this.language,
     this.abhaNumber,
-    this.createdAt,
+    this.profileComplete = true,
   });
 
-  factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
-    id: json['id'] as String,
-    phone: json['phone'] as String? ?? '',
-    fullName: json['fullName'] as String? ?? '',
-    age: (json['age'] as num?)?.toInt() ?? 0,
-    gender: json['gender'] as String? ?? 'other',
-    state: json['state'] as String? ?? '',
-    district: json['district'] as String? ?? '',
-    language: json['language'] as String? ?? 'hi',
-    abhaNumber: json['abhaNumber'] as String?,
-    createdAt: json['createdAt'] as String?,
-  );
+  /// `{"id": 7, "name": "Lakshmi Devi", "phone": "9876543210", "age": 54, "gender": "female", "state": "Haryana",
+  /// "district": "Faridabad", "language": "hi", "abha_number": "12-3456-7890-1234", "profile_complete": true}`.
+  /// The id is a number on the server; the app keeps it as text (it names the patient's cached data).
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    final id = json['id'];
+    if (id == null) throw const FormatException('The patient has no id');
+    return UserProfile(
+      id: '$id',
+      phone: json['phone'] as String? ?? '',
+      fullName: json['name'] as String? ?? '',
+      age: (json['age'] as num?)?.toInt() ?? 0,
+      gender: json['gender'] as String? ?? '',
+      state: json['state'] as String? ?? '',
+      district: json['district'] as String? ?? '',
+      language: json['language'] as String? ?? 'hi',
+      abhaNumber: json['abha_number'] as String?,
+      // Only an explicit false asks for the profile; a missing flag never blocks the patient.
+      profileComplete: json['profile_complete'] != false,
+    );
+  }
 
   final String id;
   final String phone;
   final String fullName;
+
+  /// 0 when the server has none yet (an account made before profiles).
   final int age;
 
-  /// 'male' | 'female' | 'other'
+  /// 'male' | 'female' | 'other', or '' when not given yet.
   final String gender;
   final String state;
   final String district;
 
-  /// 'hi' | 'en' | 'ta' | 'kn'
+  /// 'hi' | 'en' | 'ta' | 'kn': the chat's reply language.
   final String language;
+
+  /// XX-XXXX-XXXX-XXXX, or null.
   final String? abhaNumber;
-  final String? createdAt;
+
+  /// False for an account made before profiles: the app asks for the profile once, before anything else
+  /// (chat, directions and schemes answer 401 until it is sent).
+  final bool profileComplete;
 }
 
-/// What sign-up sends (PWA `SignupDto`). Optional values are left out, like JSON.stringify does.
+/// What sign-up sends (`POST /rx/patient/signup`). An empty ABHA number is left out.
 class SignupRequest {
   const SignupRequest({
     required this.phone,
-    required this.pin,
+    required this.mpin,
     required this.fullName,
     required this.age,
     required this.gender,
@@ -61,7 +78,7 @@ class SignupRequest {
   });
 
   final String phone;
-  final String pin;
+  final String mpin;
   final String fullName;
   final int age;
   final String gender;
@@ -72,7 +89,7 @@ class SignupRequest {
 
   SignupRequest copyWith({String? phone}) => SignupRequest(
     phone: phone ?? this.phone,
-    pin: pin,
+    mpin: mpin,
     fullName: fullName,
     age: age,
     gender: gender,
@@ -84,101 +101,88 @@ class SignupRequest {
 
   Map<String, dynamic> toJson() => {
     'phone': phone,
-    'pin': pin,
-    'fullName': fullName,
+    'name': fullName,
+    'mpin': mpin,
     'age': age,
     'gender': gender,
     'state': state,
     'district': district,
     'language': language,
-    if (abhaNumber != null) 'abhaNumber': abhaNumber,
+    'abha_number': ?abhaNumber,
   };
 }
 
-/// What "परिवर्तन सहेजें / Save Changes" on the Profile tab sends (PWA ProfileTab.tsx:87-95).
-/// The phone number cannot be changed. An empty ABHA number is left out, like JSON.stringify does.
+/// A profile change (`POST /rx/patient/profile`): only the fields given are sent, and only those change.
+///
+/// The ABHA number is sent only with [setAbha]; then null removes it (the edit form sends what the box holds).
 class ProfileUpdate {
   const ProfileUpdate({
-    required this.fullName,
-    required this.age,
-    required this.gender,
-    required this.state,
-    required this.district,
-    required this.language,
+    this.fullName,
+    this.age,
+    this.gender,
+    this.state,
+    this.district,
+    this.language,
     this.abhaNumber,
+    this.setAbha = false,
   });
 
-  final String fullName;
-  final int age;
-  final String gender;
-  final String state;
-  final String district;
+  /// Only the language (the Profile tab's language card).
+  const ProfileUpdate.language(String this.language)
+    : fullName = null,
+      age = null,
+      gender = null,
+      state = null,
+      district = null,
+      abhaNumber = null,
+      setAbha = false;
 
-  /// The current screen language, not the saved one (ProfileTab.tsx:93).
-  final String language;
+  final String? fullName;
+  final int? age;
+  final String? gender;
+  final String? state;
+  final String? district;
+  final String? language;
   final String? abhaNumber;
+  final bool setAbha;
 
   Map<String, dynamic> toJson() => {
-    'fullName': fullName,
-    'age': age,
-    'gender': gender,
-    'state': state,
-    'district': district,
-    'language': language,
-    if (abhaNumber != null) 'abhaNumber': abhaNumber,
+    'name': ?fullName,
+    'age': ?age,
+    'gender': ?gender,
+    'state': ?state,
+    'district': ?district,
+    'language': ?language,
+    if (setAbha) 'abha_number': abhaNumber,
   };
 }
 
-/// The server's answer to signup, login and refresh (PWA `AuthResponse`).
+/// The answer to sign-up and sign-in: `{"token": "<30-day token>", "patient": {...}}`.
 class AuthResponse {
-  const AuthResponse({
-    required this.token,
-    required this.user,
-    this.refreshToken,
-    this.refreshExpiresAt,
-    this.expiresAt,
-    this.expiresInSeconds,
-  });
+  const AuthResponse({required this.token, required this.user});
 
-  factory AuthResponse.fromJson(Map<String, dynamic> json) => AuthResponse(
-    token: json['token'] as String,
-    user: UserProfile.fromJson(json['user'] as Map<String, dynamic>),
-    refreshToken: json['refreshToken'] as String?,
-    refreshExpiresAt: json['refreshExpiresAt'] as String?,
-    expiresAt: json['expiresAt'] as String?,
-    expiresInSeconds: (json['expiresInSeconds'] as num?)?.toInt(),
-  );
+  factory AuthResponse.fromJson(Map<String, dynamic> json) {
+    final token = json['token'];
+    final patient = json['patient'];
+    if (token is! String || token.isEmpty || patient is! Map<String, dynamic>) {
+      throw const FormatException('Unexpected sign-in answer');
+    }
+    return AuthResponse(token: token, user: UserProfile.fromJson(patient));
+  }
 
   final String token;
   final UserProfile user;
-  final String? refreshToken;
-
-  /// Received but not used, as in the PWA (api.ts:60).
-  final String? refreshExpiresAt;
-  final String? expiresAt;
-  final int? expiresInSeconds;
 }
 
-/// What is saved on the phone (PWA `StoredCredentials`, services/auth-token-storage.ts:5-10).
+/// What is saved on the phone (encrypted): the sign-in token only.
 class StoredCredentials {
-  const StoredCredentials({required this.accessToken, this.refreshToken, this.pendingRefreshToken, this.expiresAt});
+  const StoredCredentials({required this.accessToken});
 
-  factory StoredCredentials.fromJson(Map<String, dynamic> json) => StoredCredentials(
-    accessToken: json['accessToken'] as String,
-    refreshToken: json['refreshToken'] as String?,
-    pendingRefreshToken: json['pendingRefreshToken'] as String?,
-    expiresAt: json['expiresAt'] as String?,
-  );
+  /// Older builds also saved refresh tokens; those are ignored (their sign-in is no longer accepted anyway).
+  factory StoredCredentials.fromJson(Map<String, dynamic> json) =>
+      StoredCredentials(accessToken: json['accessToken'] as String);
 
   final String accessToken;
-  final String? refreshToken;
-  final String? pendingRefreshToken;
-  final String? expiresAt;
 
-  Map<String, dynamic> toJson() => {
-    'accessToken': accessToken,
-    if (refreshToken != null) 'refreshToken': refreshToken,
-    if (pendingRefreshToken != null) 'pendingRefreshToken': pendingRefreshToken,
-    if (expiresAt != null) 'expiresAt': expiresAt,
-  };
+  Map<String, dynamic> toJson() => {'accessToken': accessToken};
 }
