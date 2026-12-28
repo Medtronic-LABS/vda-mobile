@@ -25,16 +25,20 @@ void main() {
     });
   });
 
-  group('status (rx/router.py link_status, PATIENT_STATUS)', () {
+  group('status (rx/router.py patient_prescriptions, PATIENT_STATUS)', () {
     test('reads each photo; unknown states count as received; non-objects are skipped', () {
-      final status = RxStatus.fromJson({
-        'uploads': [
-          {'id': 3, 'at': '2026-12-26T10:02:11+05:30', 'state': 'send_clearer'},
-          {'at': 'not a date', 'state': 'talk_to_anm'},
-          'junk',
-          {'state': 'new_state_from_a_later_server'},
-        ],
-      });
+      final status = RxStatus.fromJson([
+        {
+          'id': 3,
+          'uploaded_at': '2026-12-26T10:02:11+05:30',
+          'state': 'send_clearer',
+          'note': '  Top half is cut off  ',
+          'active': false,
+        },
+        {'uploaded_at': 'not a date', 'state': 'talk_to_anm', 'note': '   '},
+        'junk',
+        {'state': 'new_state_from_a_later_server', 'note': 7},
+      ]);
       expect(status.photos.map((p) => p.state), [
         RxPhotoState.sendClearer,
         RxPhotoState.talkToAnm,
@@ -42,37 +46,52 @@ void main() {
       ]);
       expect(status.latest!.id, 3);
       expect(status.latest!.uploadedAt, DateTime.utc(2026, 12, 26, 4, 32, 11));
+      expect(status.latest!.note, 'Top half is cut off');
       expect(status.photos[1].uploadedAt, isNull);
-      expect(status.approved, isNull, reason: 'nothing approved in sight, and the server did not say');
+      expect(status.photos[1].note, isNull, reason: 'a blank note is no note');
+      expect(status.photos[2].note, isNull);
+      expect(status.photos.any((p) => p.active), isFalse);
     });
 
-    test('the server\'s own "approved" wins', () {
-      expect(RxStatus.fromJson({'approved': true, 'uploads': <Object>[]}).approved, isTrue);
+    test('an active photo (the current plan) means approved', () {
+      final status = RxStatus.fromJson([
+        {'id': 9, 'state': 'received', 'active': false},
+        {'id': 8, 'state': 'checked', 'active': true},
+      ]);
+      expect(status.approved, isTrue);
+      expect(status.photos[1].active, isTrue);
+    });
+
+    test('a checked photo that is not the plan does not approve on its own', () {
+      // Only an approved prescription is ever active; a checked one that is not active was replaced by a newer plan.
+      final status = RxStatus.fromJson([
+        {'id': 8, 'state': 'checked', 'active': false},
+      ]);
+      expect(status.approved, isFalse);
+    });
+
+    test('no photos, or a short list without the plan: not approved', () {
+      expect(RxStatus.fromJson(<Object>[]).approved, isFalse);
       expect(
-        RxStatus.fromJson({
-          'approved': false,
-          'uploads': [
-            {'state': 'checked'},
-          ],
-        }).approved,
+        RxStatus.fromJson([
+          {'id': 1, 'state': 'received'},
+        ]).approved,
         isFalse,
       );
     });
 
-    test('until the server sends "approved", a checked photo counts as approved', () {
-      final status = RxStatus.fromJson({
-        'ok': true,
-        'uploads': [
-          {'state': 'received'},
-          {'state': 'checked'},
-        ],
-      });
-      expect(status.approved, isTrue);
+    test('a full list of 20 without the plan cannot tell (the plan may be older)', () {
+      final status = RxStatus.fromJson([
+        for (var i = 0; i < RxStatus.listLimit; i++) {'id': 100 - i, 'state': 'received', 'active': false},
+      ]);
+      expect(status.approved, isNull);
+      expect(status.withApproved(true).approved, isTrue);
+      expect(status.withApproved(true).photos, hasLength(RxStatus.listLimit));
     });
 
-    test('no uploads list is an unexpected answer', () {
-      expect(() => RxStatus.fromJson({'ok': true}), throwsFormatException);
-      expect(() => RxStatus.fromJson(<Object>[]), throwsFormatException);
+    test('an answer that is not a list is unexpected', () {
+      expect(() => RxStatus.fromJson({'uploads': <Object>[]}), throwsFormatException);
+      expect(() => RxStatus.fromJson(null), throwsFormatException);
     });
   });
 

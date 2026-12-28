@@ -32,6 +32,7 @@ class RxTexts {
     required this.statusFailed,
     required this.yourPhotos,
     required this.photoAlt,
+    required this.anmNote,
   });
 
   final bool hi;
@@ -65,6 +66,9 @@ class RxTexts {
   final String statusFailed;
   final String yourPhotos;
   final String photoAlt;
+
+  /// Heads the ANM's own note on a photo she could not use.
+  final String anmNote;
 
   /// A photo problem the server found (`_quality` in `rx/pipeline.py`).
   String problem(RxPhotoProblem problem) => switch (problem) {
@@ -162,6 +166,7 @@ class RxTexts {
     statusFailed: 'अभी जानकारी नहीं मिल सकी। थोड़ी देर बाद फिर देखें।',
     yourPhotos: 'आपकी फ़ोटो',
     photoAlt: 'आपके पर्चे की फ़ोटो',
+    anmNote: 'ANM का संदेश',
   );
 
   static const _en = RxTexts._(
@@ -195,6 +200,7 @@ class RxTexts {
     statusFailed: 'Could not get the status now. Please check again in a while.',
     yourPhotos: 'Your photos',
     photoAlt: 'Photo of your prescription',
+    anmNote: 'Message from your ANM',
   );
 }
 

@@ -258,6 +258,14 @@ class _StatusCard extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(texts.stateBody(photo.state), style: MedStyles.body),
+                        if (photo.note case final note?) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            '${texts.anmNote}: $note',
+                            key: const Key('rx-anm-note'),
+                            style: MedStyles.body.copyWith(color: Colors.white),
+                          ),
+                        ],
                         if (photo.uploadedAt case final at?) ...[
                           const SizedBox(height: 4),
                           Text(rxIndiaDateTime(at), style: MedStyles.secondary),

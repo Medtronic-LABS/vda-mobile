@@ -124,13 +124,18 @@ void main() {
     api.onStatus = () => RxStatus(
       approved: false,
       photos: [
-        RxRecentPhoto(uploadedAt: DateTime.utc(2026, 12, 26, 6), state: RxPhotoState.sendClearer),
+        RxRecentPhoto(
+          uploadedAt: DateTime.utc(2026, 12, 26, 6),
+          state: RxPhotoState.sendClearer,
+          note: 'Doctor\'s signature is not visible',
+        ),
         RxRecentPhoto(uploadedAt: DateTime.utc(2026, 12, 25, 6), state: RxPhotoState.received),
       ],
     );
     await pumpHome(tester);
     await checkStatus(tester);
     expect(find.text('कृपया अपने पर्चे की साफ़ फ़ोटो फिर से भेजें।'), findsOneWidget);
+    expect(find.text("ANM का संदेश: Doctor's signature is not visible"), findsOneWidget);
     expect(find.text('साफ़ फ़ोटो लें'), findsOneWidget);
     expect(key('rx-recent'), findsOneWidget);
     expect(find.text('आपकी फ़ोटो'), findsOneWidget);
@@ -146,6 +151,7 @@ void main() {
     await tapKey(tester, 'rx-check-again');
     expect(key('rx-status-failed'), findsNothing);
     expect(find.text('ANM से बात करें'), findsOneWidget);
+    expect(key('rx-anm-note'), findsNothing, reason: 'no note from the ANM, no note line');
   });
 
   testWidgets('108 is one tap away', (tester) async {

@@ -86,7 +86,7 @@ class RxRetake extends RxUploadResult {
 
 /// One of the patient's recent photos in the status list.
 class RxRecentPhoto {
-  const RxRecentPhoto({required this.state, this.id, this.uploadedAt});
+  const RxRecentPhoto({required this.state, this.id, this.uploadedAt, this.note, this.active = false});
 
   /// The prescription's id, when the server sends it (needed to match the photo just sent).
   final int? id;
@@ -94,14 +94,23 @@ class RxRecentPhoto {
   /// When it was uploaded, as the server says (never the phone's clock).
   final DateTime? uploadedAt;
   final RxPhotoState state;
+
+  /// The ANM's note, only when the photo could not be used or a clearer one was asked for. Never empty.
+  final String? note;
+
+  /// This prescription is the patient's current plan (the newest one the ANM approved).
+  final bool active;
 }
 
 /// The patient's prescription status: whether a CHO has approved a prescription, and the recent photos.
 class RxStatus {
   const RxStatus({required this.approved, required this.photos});
 
-  /// True when a CHO has approved one of the patient's prescriptions: the medicines, reminders and chat open.
-  /// Null when the server does not say and no recent photo is approved, so the app keeps what it knew before.
+  /// The server lists at most this many photos ([RxStatus.fromJson]).
+  static const listLimit = 20;
+
+  /// True when one of the patient's prescriptions is the current plan (approved by the ANM): the medicines,
+  /// reminders and chat open. Null when it cannot be told from the list alone (see [RxStatus.fromJson]).
   final bool? approved;
 
   /// Newest first.
@@ -109,26 +118,33 @@ class RxStatus {
 
   RxRecentPhoto? get latest => photos.isEmpty ? null : photos.first;
 
-  /// `{"approved": true, "uploads": [{"id": 123, "at": "2026-12-26T10:02:11+05:30", "state": "received"}]}`.
+  RxStatus withApproved(bool approved) => RxStatus(approved: approved, photos: photos);
+
+  /// `GET /api/v1/rx/patient/prescriptions`: the patient's last 20 photos, newest first,
+  /// `[{"id": 41, "uploaded_at": "2026-12-28T10:02:11+05:30", "state": "received", "note": null, "active": false}]`.
   ///
-  /// `GET /api/v1/rx/link` answers this today without `approved` and without item ids. Until the server sends
-  /// `approved`, a recent photo in the `checked` state counts as approved; no such photo says nothing (an older
-  /// approved prescription may be past the last five photos). Items that are not objects are skipped.
-  /// Throws [FormatException] when there is no `uploads` list.
+  /// Only an approved prescription is ever `active` (the newest approved one is the plan, `_verify` in
+  /// `rx/router.py`), so an `active` photo means approved, and a shorter list with none means not approved. A full
+  /// list with none `active` gives null: the plan may be an older photo past the last 20, so [RxApi.status] asks
+  /// `/rx/patient/plan`. Items that are not objects are skipped.
+  /// Throws [FormatException] when the answer is not a list.
   factory RxStatus.fromJson(Object? json) {
-    final uploads = json is Map ? json['uploads'] : null;
-    if (uploads is! List) throw const FormatException('Unexpected answer to the prescription photo status');
+    if (json is! List) throw const FormatException('Unexpected answer to the prescription photo status');
     final photos = [
-      for (final item in uploads)
+      for (final item in json)
         if (item is Map)
           RxRecentPhoto(
             id: _intOrNull(item['id']),
-            uploadedAt: item['at'] is String ? DateTime.tryParse(item['at'] as String) : null,
+            uploadedAt: item['uploaded_at'] is String ? DateTime.tryParse(item['uploaded_at'] as String) : null,
             state: RxPhotoState.parse(item['state']),
+            note: switch (item['note']) {
+              final String note when note.trim().isNotEmpty => note.trim(),
+              _ => null,
+            },
+            active: item['active'] == true,
           ),
     ];
-    final said = (json as Map)['approved'];
-    final approved = said is bool ? said : (photos.any((p) => p.state == RxPhotoState.checked) ? true : null);
+    final approved = photos.any((photo) => photo.active) ? true : (json.length < listLimit ? false : null);
     return RxStatus(approved: approved, photos: photos);
   }
 }
