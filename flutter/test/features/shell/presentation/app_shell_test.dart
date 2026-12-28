@@ -14,7 +14,10 @@ import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
@@ -54,6 +57,7 @@ void main() {
           directionsApiProvider.overrideWithValue(directions),
           voiceRecorderProvider.overrideWithValue(recorder),
           languageProvider.overrideWith(() => _FixedLanguage(lang)),
+          rxStatusControllerProvider.overrideWith(FixedRxStatusController.new),
         ],
         child: MaterialApp(home: AppShell(user: user)),
       ),
@@ -131,11 +135,13 @@ void main() {
   group('prescription status checks and banner (App.tsx:722-748, 1359-1367)', () {
     late FakePrescriptionApi prescriptions;
     late MemoryPrescriptionStatusStore statusStore;
+    late FakeRxApi rxApi;
     const approvedHi = 'कम्युनिटी हेल्थ ऑफिसर (CHO) ने आपकी पर्ची मंज़ूर कर दी है। दवाइयाँ देखें और रिमाइंडर सेट करें।';
 
     setUp(() {
       prescriptions = FakePrescriptionApi();
       statusStore = MemoryPrescriptionStatusStore();
+      rxApi = FakeRxApi(); // a CHO has approved the prescription
     });
 
     /// The shell for a signed-in patient whose chat session ('session-1') gets created.
@@ -158,6 +164,8 @@ void main() {
             deviceLocationProvider.overrideWithValue(location),
             directionsApiProvider.overrideWithValue(directions),
             languageProvider.overrideWith(() => _FixedLanguage(lang)),
+            rxApiProvider.overrideWithValue(rxApi),
+            rxApprovalStoreProvider.overrideWithValue(MemoryRxApprovalStore()),
           ],
           child: MaterialApp(home: AppShell(user: user)),
         ),
@@ -252,7 +260,9 @@ void main() {
       expect(chime.played, ['start'], reason: 'only the tab tap chimes');
     });
 
-    testWidgets('Medicines: after a rejection, "upload another" goes back to the chat without a chime', (tester) async {
+    testWidgets('Medicines: after a rejection, "upload another" opens the prescription photo screen, no chime', (
+      tester,
+    ) async {
       prescriptions.onCurrent = () => const CurrentPrescriptionState(
         latestSubmission: PrescriptionSubmission(
           id: 'rec-2',
@@ -265,8 +275,14 @@ void main() {
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('medicines-submit-again')));
       await tester.pumpAndSettle();
-      expect(find.text('पर्ची स्वीकार नहीं हुई'), findsNothing, reason: 'the chat tab is showing again');
+      expect(find.byKey(const Key('rx-home')), findsOneWidget);
+      expect(find.byKey(const Key('rx-locked')), findsNothing, reason: 'approved: no lock message');
       expect(chime.played, ['start']);
+
+      await tester.tap(find.byKey(const Key('rx-back')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-home')), findsNothing);
+      expect(find.text('पर्ची स्वीकार नहीं हुई'), findsOneWidget, reason: 'back on the Medicines tab');
     });
 
     void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) {
@@ -378,6 +394,157 @@ void main() {
       expect(banner(), findsNothing);
       await tester.pump(const Duration(seconds: 60));
       expect(banner(), findsOneWidget);
+    });
+  });
+
+  group('prescription first: medicines and chat open after the CHO approves (23 Dec 2026)', () {
+    late FakeRxApi rxApi;
+    late MemoryRxApprovalStore approvals;
+    late FakePrescriptionCamera camera;
+
+    setUp(() {
+      rxApi = FakeRxApi(approved: false);
+      approvals = MemoryRxApprovalStore();
+      camera = FakePrescriptionCamera();
+    });
+
+    Future<void> pumpPatient(WidgetTester tester, {String lang = 'hi'}) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chimePlayerProvider.overrideWithValue(chime),
+            authServiceProvider.overrideWithValue(auth),
+            authControllerProvider.overrideWith(() => SignedInAuthController(user)),
+            chatApiProvider.overrideWithValue(FakeChatApi()),
+            sessionStoreProvider.overrideWithValue(MemorySessionStore()),
+            prescriptionApiProvider.overrideWithValue(FakePrescriptionApi()),
+            prescriptionStatusStoreProvider.overrideWithValue(MemoryPrescriptionStatusStore()),
+            reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+            facilitiesApiProvider.overrideWithValue(facilities),
+            deviceLocationProvider.overrideWithValue(location),
+            directionsApiProvider.overrideWithValue(directions),
+            voiceRecorderProvider.overrideWithValue(recorder),
+            languageProvider.overrideWith(() => _FixedLanguage(lang)),
+            rxApiProvider.overrideWithValue(rxApi),
+            rxApprovalStoreProvider.overrideWithValue(approvals),
+            prescriptionCameraProvider.overrideWithValue(camera),
+            prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
+          ],
+          child: MaterialApp(home: AppShell(user: user)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder key(String value) => find.byKey(Key(value));
+
+    testWidgets('before approval: the photo screen comes first, with the lock message; no chat', (tester) async {
+      await pumpPatient(tester);
+      expect(key('rx-home'), findsOneWidget);
+      expect(key('rx-locked'), findsOneWidget);
+      expect(find.text('पहले अपना पर्चा भेजें'), findsOneWidget);
+      expect(key('rx-take-photo'), findsOneWidget);
+      expect(key('chat-mic'), findsNothing);
+      expect(rxApi.statusCalls, 1);
+    });
+
+    testWidgets('before approval: Medicines is locked and leads to the photo screen', (tester) async {
+      await pumpPatient(tester);
+      await tester.tap(key('tab-reminders'));
+      await tester.pumpAndSettle();
+      expect(key('rx-medicines-locked'), findsOneWidget);
+      expect(find.text('मेरी दवाइयां व रिमाइंडर'), findsNothing);
+
+      await tester.tap(key('rx-go-to-prescription'));
+      await tester.pumpAndSettle();
+      expect(key('rx-home'), findsOneWidget);
+    });
+
+    testWidgets('before approval: hospitals and schemes, the profile and 108 stay open', (tester) async {
+      await pumpPatient(tester);
+      await tester.tap(key('rx-emergency'));
+      await tester.pumpAndSettle();
+      expect(key('dial-108'), findsOneWidget);
+      await tester.tap(key('sos-done'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(key('tab-facilities'));
+      await tester.pumpAndSettle();
+      expect(key('rx-home'), findsNothing);
+      expect(facilities.facilityCalls, greaterThan(0));
+
+      await tester.tap(key('tab-profile'));
+      await tester.pumpAndSettle();
+      expect(find.text('मेरी प्रोफ़ाइल'), findsOneWidget);
+    });
+
+    testWidgets('English lock message', (tester) async {
+      await pumpPatient(tester, lang: 'en');
+      expect(find.text('First, send your prescription'), findsOneWidget);
+      expect(find.text('Take photo'), findsOneWidget);
+    });
+
+    testWidgets('the CHO approves: the next check (every minute) opens the chat and remembers it', (tester) async {
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsNothing);
+
+      rxApi.onStatus = () => const RxStatus(approved: true, photos: []);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      expect(key('chat-mic'), findsOneWidget);
+      expect(key('rx-home'), findsNothing);
+      expect(approvals.approved, {user.id});
+
+      final calls = rxApi.statusCalls;
+      await tester.pump(const Duration(seconds: 120));
+      expect(rxApi.statusCalls, calls, reason: 'no minute checks once approved');
+    });
+
+    testWidgets('an approval remembered on the phone opens the app even when offline', (tester) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => throw const RxApiException(RxFailure.network);
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsOneWidget);
+      await tester.tap(key('tab-reminders'));
+      await tester.pumpAndSettle();
+      expect(find.text('मेरी दवाइयां व रिमाइंडर'), findsOneWidget);
+    });
+
+    testWidgets('a photo lost when Android closed the app comes back on the photo screen (locked)', (tester) async {
+      camera.lost = cameraJpeg();
+      await pumpPatient(tester);
+      expect(key('rx-locked'), findsOneWidget);
+      expect(key('rx-preview'), findsOneWidget);
+    });
+
+    testWidgets('a photo lost when Android closed the app opens the photo screen over the chat (approved)', (
+      tester,
+    ) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => const RxStatus(approved: true, photos: []);
+      camera.lost = cameraJpeg();
+      await pumpPatient(tester);
+      expect(key('rx-back'), findsOneWidget, reason: 'opened over the app');
+      expect(key('rx-preview'), findsOneWidget);
+      expect(key('rx-locked'), findsNothing);
+    });
+
+    testWidgets('only the server can lock an approved patient again', (tester) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => const RxStatus(approved: null, photos: []);
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsOneWidget, reason: 'no answer about approval keeps it open');
+
+      rxApi.onStatus = () => const RxStatus(approved: false, photos: []);
+      await ProviderScope.containerOf(tester.element(find.byType(AppShell)))
+          .read(rxStatusControllerProvider.notifier)
+          .refresh();
+      await tester.pumpAndSettle();
+      expect(key('rx-locked'), findsOneWidget);
+      expect(approvals.approved, isEmpty);
     });
   });
 }

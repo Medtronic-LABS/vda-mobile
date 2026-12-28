@@ -11,17 +11,17 @@ import 'reminders_harness.dart';
 void main() {
   late RemindersHarness app;
   late int opened;
-  late int toChat;
+  late int toPhoto;
 
   setUp(() {
     app = RemindersHarness();
     opened = 0;
-    toChat = 0;
+    toPhoto = 0;
   });
 
   Future<void> pumpTab(WidgetTester tester, {String lang = 'hi'}) => app.pump(
     tester,
-    MedicinesTab(onOpenReminders: () => opened++, onGoToChat: () => toChat++, now: () => harnessNow),
+    MedicinesTab(onOpenReminders: () => opened++, onSendPrescription: () => toPhoto++, now: () => harnessNow),
     lang: lang,
   );
 
@@ -43,9 +43,10 @@ void main() {
       expect(key('medicines-header-pending'), findsNothing);
       expect(key('medicines-today-card'), findsNothing);
 
-      // KNOWN ISSUE #50 (copied): it opens the reminder screen flow, not an upload.
+      // KNOWN ISSUE #50 fixed (25 Dec 2026): it opens the prescription photo screen, not the reminder window.
       await tapKey(tester, 'medicines-empty-upload');
-      expect(opened, 1);
+      expect(toPhoto, 1);
+      expect(opened, 0);
     });
 
     testWidgets('a new upload being checked: the read-only card and the amber header tag', (tester) async {
@@ -110,10 +111,10 @@ void main() {
       expect(key('medicines-empty'), findsNothing);
 
       await tapKey(tester, 'medicines-submit-again');
-      expect(toChat, 1);
+      expect(toPhoto, 1);
       expect(find.text('पर्ची अपलोड करें'), findsOneWidget, reason: 'the header button');
       await tapKey(tester, 'medicines-header-action');
-      expect(toChat, 2);
+      expect(toPhoto, 2);
       expect(opened, 0);
     });
 

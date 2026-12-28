@@ -14,7 +14,7 @@ import 'package:sehat_saathi/features/directions/application/directions_controll
 import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 import '../../../helpers/test_fakes.dart';
@@ -23,7 +23,7 @@ import '../../directions/directions_samples.dart';
 void main() {
   late FakeChatApi api;
   late FakePrescriptionApi prescriptions;
-  late FakePrescriptionFilePicker picker;
+  late FakeRxApi rxApi;
   late FakePrescriptionCamera camera;
   late FakeDirectionsApi directions;
   late FakeDeviceLocation location;
@@ -44,7 +44,7 @@ void main() {
           languageProvider.overrideWith(() => FixedLanguageController(lang)),
           prescriptionApiProvider.overrideWithValue(prescriptions),
           reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
-          prescriptionFilePickerProvider.overrideWithValue(picker),
+          rxApiProvider.overrideWithValue(rxApi),
           prescriptionCameraProvider.overrideWithValue(camera),
           prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
           directionsApiProvider.overrideWithValue(directions),
@@ -61,7 +61,7 @@ void main() {
   setUp(() {
     api = FakeChatApi();
     prescriptions = FakePrescriptionApi();
-    picker = FakePrescriptionFilePicker();
+    rxApi = FakeRxApi();
     camera = FakePrescriptionCamera();
     directions = FakeDirectionsApi();
     location = FakeDeviceLocation(harphalaPhone);
@@ -285,109 +285,45 @@ void main() {
     expect(directions.asked, isEmpty);
   });
 
-  testWidgets('choosing a PDF and sending it shows the file in the bubble and the result message', (tester) async {
-    picker.next = pickedFile('rx.pdf', 'application/pdf');
-    await pumpChat(tester);
-    await tester.tap(find.text('पर्ची अपलोड करें'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('chat-send')));
-    await tester.pumpAndSettle();
-
-    expect(prescriptions.uploads.single.file.name, 'rx.pdf');
-    expect(find.text('rx.pdf'), findsOneWidget); // in the patient's bubble
-    expect(find.text('PDF'), findsOneWidget); // the type badge
-    expect(find.text('[Prescription Attachment: rx.pdf]'), findsOneWidget);
-    expect(find.text('मैं आपकी पर्ची देख रही हूँ…'), findsOneWidget);
-    expect(find.textContaining('पर्ची की जानकारी की जाँच बाकी है।'), findsOneWidget);
-  });
-
-  group('prescription photo (VdaTab.tsx:511-555, 924-936)', () {
-    const photoName = 'prescription-1700000000000.jpg';
-
-    Future<void> takePhoto(WidgetTester tester, {String label = 'फोटो खींचें'}) async {
-      await tester.tap(find.text(label));
-      await tester.pumpAndSettle();
-    }
-
-    testWidgets('the photo is shown for review and nothing is sent until "पुष्टि करें और अपलोड करें"', (tester) async {
-      camera.next = cameraJpeg();
+  group('prescription photo (25 Dec 2026: its own screen, sent to the reader)', () {
+    testWidgets('the photo button opens the prescription photo screen; the chat sends nothing itself', (tester) async {
       await pumpChat(tester);
-      await takePhoto(tester);
+      expect(find.text('पर्ची अपलोड करें'), findsNothing, reason: 'no file upload from the chat any more');
 
-      expect(find.byKey(const Key('photo-review')), findsOneWidget);
-      expect(find.text('पर्ची की फोटो देखें'), findsOneWidget);
-      expect(find.text('लिखावट साफ़ और पूरी दिख रही है? पुष्टि करने पर ही फोटो भेजी जाएगी।'), findsOneWidget);
-      expect(find.bySemanticsLabel('खींची हुई पर्ची'), findsOneWidget);
-      expect(find.text('फिर फोटो लें'), findsOneWidget);
-      expect(find.text('रद्द करें'), findsOneWidget);
-      expect(prescriptions.uploads, isEmpty);
-
-      await tester.tap(find.text('पुष्टि करें और अपलोड करें'));
+      await tester.tap(find.text('फोटो खींचें'));
       await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-home')), findsOneWidget);
+      expect(find.byKey(const Key('rx-locked')), findsNothing);
+      expect(camera.takeCalls, 0, reason: 'the camera opens from the photo screen');
+      expect(rxApi.statusCalls, 1);
 
-      expect(prescriptions.uploads.single.file.name, photoName);
-      expect(prescriptions.uploads.single.file.mimeType, 'image/jpeg');
-      expect(find.byKey(const Key('photo-review')), findsNothing);
-      expect(find.text('[Prescription Attachment: $photoName]'), findsOneWidget);
-      expect(find.text('मैं आपकी पर्ची देख रही हूँ…'), findsOneWidget);
-    });
-
-    testWidgets('"रद्द करें" closes the review without sending', (tester) async {
-      camera.next = cameraJpeg();
-      await pumpChat(tester);
-      await takePhoto(tester);
-      await tester.tap(find.byKey(const Key('photo-cancel')));
+      await tester.tap(find.byKey(const Key('rx-back')));
       await tester.pumpAndSettle();
-
-      expect(find.byKey(const Key('photo-review')), findsNothing);
+      expect(find.byKey(const Key('rx-home')), findsNothing);
       expect(prescriptions.uploads, isEmpty);
     });
 
-    testWidgets('"फिर फोटो लें" opens the camera again', (tester) async {
+    testWidgets('a photo taken there goes to the reader, not to the chat', (tester) async {
       camera.next = cameraJpeg();
       await pumpChat(tester);
-      await takePhoto(tester);
-      await tester.tap(find.byKey(const Key('photo-retake')));
+      await tester.tap(find.text('फोटो खींचें'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('rx-take-photo')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('rx-send')));
       await tester.pumpAndSettle();
 
-      expect(camera.takeCalls, 2);
-      expect(find.byKey(const Key('photo-review')), findsOneWidget);
-    });
+      expect(rxApi.uploads, hasLength(1));
+      expect(find.byKey(const Key('rx-sent')), findsOneWidget);
+      expect(prescriptions.uploads, isEmpty);
+      expect(api.turns, isEmpty, reason: 'nothing is said in the chat');
 
-    testWidgets('the review is in English for English patients', (tester) async {
-      camera.next = cameraJpeg();
-      await pumpChat(tester, lang: 'en');
-      await takePhoto(tester, label: 'Take Photo');
-
-      expect(find.text('Review prescription photo'), findsOneWidget);
-      expect(find.text('Retake'), findsOneWidget);
-      expect(find.text('Cancel'), findsOneWidget);
-      expect(find.text('Confirm & Upload'), findsOneWidget);
-    });
-
-    testWidgets('closing the camera without a photo leaves the chat as it was', (tester) async {
-      camera.next = null;
-      await pumpChat(tester);
-      await takePhoto(tester);
-
-      expect(camera.takeCalls, 1);
-      expect(find.byKey(const Key('photo-review')), findsNothing);
-      expect(find.byKey(const Key('close-attachment-error')), findsNothing);
-    });
-
-    testWidgets('no camera access shows the red line under the input deck', (tester) async {
-      camera.next = const PrescriptionCameraException(CameraFailureKind.unavailable);
-      await pumpChat(tester);
-      await takePhoto(tester);
-
-      expect(find.text('कैमरा उपलब्ध नहीं है। फोन की कैमरा अनुमति जाँचें।'), findsOneWidget);
-      expect(find.byKey(const Key('photo-review')), findsNothing);
-    });
-
-    testWidgets('a photo lost when Android closed the app comes back for review when the chat opens', (tester) async {
-      camera.lost = cameraJpeg();
-      await pumpChat(tester);
-      expect(find.byKey(const Key('photo-review')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('rx-back')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('फोटो खींचें'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-sent')), findsNothing, reason: 'the next visit starts clean');
+      expect(find.byKey(const Key('rx-take-photo')), findsOneWidget);
     });
   });
 }

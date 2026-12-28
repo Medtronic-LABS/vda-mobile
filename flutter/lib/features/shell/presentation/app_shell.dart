@@ -15,6 +15,10 @@ import 'package:sehat_saathi/features/facilities/application/patient_directory_c
 import 'package:sehat_saathi/features/facilities/application/service_selection.dart';
 import 'package:sehat_saathi/features/facilities/presentation/facilities_tab.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_photo_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/presentation/rx_prescription_home.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_screen.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/reminders/presentation/medicine_reminders_screen.dart';
@@ -49,6 +53,10 @@ class _AppShellState extends ConsumerState<AppShell> {
   static const _statusInterval = Duration(seconds: 60);
   Timer? _statusTimer;
   String? _checkedSessionKey;
+
+  /// While no prescription is approved, the reader is asked every minute (app visible), so the app opens by itself
+  /// soon after the CHO approves. Push notifications will replace this later.
+  Timer? _rxTimer;
   late final AppLifecycleListener _lifecycle;
 
   @override
@@ -70,11 +78,38 @@ class _AppShellState extends ConsumerState<AppShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(ref.read(directionsControllerProvider.notifier).locate(ask: true));
     });
+    // The prescription-first rule (23 Dec 2026, Manoj): medicines, reminders and the chat open only after a CHO
+    // approves the patient's prescription; hospitals, schemes, 108 and the profile are open from the start.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) unawaited(_startPrescriptionCheck());
+    });
+    _rxTimer = Timer.periodic(_statusInterval, (_) {
+      if (_appVisible && ref.read(rxStatusControllerProvider).locked) {
+        unawaited(ref.read(rxStatusControllerProvider.notifier).refresh());
+      }
+    });
+  }
+
+  /// The approval remembered on the phone first (no network), then the server; meanwhile a prescription photo
+  /// taken just before Android closed the app comes back on the prescription screen.
+  Future<void> _startPrescriptionCheck() async {
+    final status = ref.read(rxStatusControllerProvider.notifier);
+    await status.loadRemembered();
+    if (!mounted) return;
+    unawaited(status.refresh());
+    final restored = await ref.read(rxPhotoControllerProvider.notifier).restoreLostPhoto();
+    if (!restored || !mounted) return;
+    if (ref.read(rxStatusControllerProvider).locked) {
+      _select(lockChatUntilApproved ? AppTab.vda : AppTab.reminders);
+    } else {
+      unawaited(openRxPhotoScreen(context));
+    }
   }
 
   @override
   void dispose() {
     _statusTimer?.cancel();
+    _rxTimer?.cancel();
     _lifecycle.dispose();
     super.dispose();
   }
@@ -103,6 +138,7 @@ class _AppShellState extends ConsumerState<AppShell> {
   /// (App.tsx:750-762), so a name or area changed elsewhere shows. A failed profile read is ignored.
   void _onAppShown() {
     _checkPrescriptionStatus();
+    unawaited(ref.read(rxStatusControllerProvider.notifier).refresh());
     // Back from the phone's settings (location turned on, say), or after a while: where the phone is now.
     unawaited(ref.read(directionsControllerProvider.notifier).locate());
     unawaited(ref.read(authServiceProvider).refreshProfile().then<void>((_) {}, onError: (Object _) {}));
@@ -120,12 +156,6 @@ class _AppShellState extends ConsumerState<AppShell> {
     setState(() => _active = tab);
   }
 
-  /// Back to the chat without the tab chime, closing the reminder window (App.tsx:1447-1450).
-  void _goToChat() => setState(() {
-    _remindersOpen = false;
-    _active = AppTab.vda;
-  });
-
   /// `openMedicineReminderConfiguration` (App.tsx:764-788): decides what the reminder screen shows, then opens it.
   void _openReminders() {
     unawaited(
@@ -140,6 +170,7 @@ class _AppShellState extends ConsumerState<AppShell> {
     final hi = ref.watch(languageProvider) == 'hi';
     final sessionPersisted = ref.read(authServiceProvider).isSessionPersisted;
     final statusNotice = ref.watch(prescriptionStatusControllerProvider.select((status) => status.notice));
+    final unlocked = !ref.watch(rxStatusControllerProvider.select((status) => status.locked));
     final insets = MediaQuery.paddingOf(context);
 
     return Scaffold(
@@ -170,12 +201,23 @@ class _AppShellState extends ConsumerState<AppShell> {
                           child: IndexedStack(
                             index: _active.index,
                             children: [
-                              ChatScreen(
-                                user: widget.user,
-                                visible: _active == AppTab.vda,
-                                onOpenMedicineReminders: _openReminders,
-                              ),
-                              MedicinesTab(onOpenReminders: _openReminders, onGoToChat: _goToChat),
+                              if (unlocked || !lockChatUntilApproved)
+                                ChatScreen(
+                                  user: widget.user,
+                                  visible: _active == AppTab.vda,
+                                  onOpenMedicineReminders: _openReminders,
+                                )
+                              else
+                                const RxPrescriptionHome(locked: true),
+                              if (unlocked)
+                                MedicinesTab(
+                                  onOpenReminders: _openReminders,
+                                  onSendPrescription: () => unawaited(openRxPhotoScreen(context)),
+                                )
+                              else if (lockChatUntilApproved)
+                                RxLockedTab(onOpenPrescription: () => _select(AppTab.vda))
+                              else
+                                const RxPrescriptionHome(locked: true),
                               // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1455).
                               if (_active == AppTab.facilities) const FacilitiesTab() else const SizedBox.shrink(),
                               // Built only while open, so it starts fresh each time, as in the PWA (App.tsx:1470).

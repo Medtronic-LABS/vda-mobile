@@ -20,11 +20,15 @@ import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_status_store.dart';
+import 'package:sehat_saathi/features/prescriptions/data/rx_api.dart';
+import 'package:sehat_saathi/features/prescriptions/data/rx_approval_store.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
 import 'package:sehat_saathi/features/reminders/data/reminder_store_storage.dart';
 import 'package:sehat_saathi/features/voice/data/speech_player.dart';
@@ -764,4 +768,68 @@ class FakeDirectionsApi extends DirectionsApi {
     asked.add((need: need, villageCode: villageCode, facilityId: facilityId, includePrivate: includePrivate));
     return onDirections(need, facilityId);
   }
+}
+
+/// The prescription reader with no network: answers from [onUpload] / [onStatus] (a value, or an exception to throw)
+/// and records the calls.
+class FakeRxApi extends RxApi {
+  FakeRxApi({bool? approved = true}) : super(ApiClient('')) {
+    onStatus = () => RxStatus(approved: approved, photos: const []);
+  }
+
+  final List<PrescriptionFile> uploads = [];
+  FutureOr<RxUploadResult> Function(PrescriptionFile photo) onUpload = (_) => const RxUploaded(7);
+  late FutureOr<RxStatus> Function() onStatus;
+
+  /// When set, [upload] waits for it, so a test can look at the "sending" state.
+  Completer<void>? pendingUpload;
+  int statusCalls = 0;
+
+  @override
+  Future<RxUploadResult> upload(PrescriptionFile photo) async {
+    uploads.add(photo);
+    if (pendingUpload case final wait?) await wait.future;
+    return onUpload(photo);
+  }
+
+  @override
+  Future<RxStatus> status() async {
+    statusCalls++;
+    return onStatus();
+  }
+}
+
+/// The approval flag in memory, per user.
+class MemoryRxApprovalStore extends RxApprovalStore {
+  MemoryRxApprovalStore([Set<String>? approved]) : approved = approved ?? {};
+
+  final Set<String> approved;
+
+  @override
+  Future<bool> read(String userId) async => approved.contains(userId);
+
+  @override
+  Future<void> save(String userId) async => approved.add(userId);
+
+  @override
+  Future<void> remove(String userId) async => approved.remove(userId);
+}
+
+/// A prescription status that never asks the server, for screens whose tests are not about the approval lock.
+class FixedRxStatusController extends RxStatusController {
+  FixedRxStatusController({this.approved = true});
+
+  final bool? approved;
+
+  @override
+  RxStatusState build() => RxStatusState(approved: approved);
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> loadRemembered() async {}
+
+  @override
+  Future<void> refresh() async {}
 }

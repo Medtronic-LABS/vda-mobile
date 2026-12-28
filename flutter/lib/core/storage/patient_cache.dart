@@ -17,12 +17,17 @@ class PatientCache {
   /// The village the patient chose for directions (not in the PWA). Only the village, never a GPS point.
   static String directionsVillageKey(String userId) => 'vda-directions-village:$userId';
 
+  /// "1" once a CHO has approved the patient's prescription (not in the PWA), so an approved patient is not locked
+  /// out of the app when the phone is offline at start.
+  static String rxApprovedKey(String userId) => 'vda-rx-approved:$userId';
+
   Future<void> clear(String userId) async {
     for (final key in [
       activeSessionKey(userId),
       prescriptionStatusKey(userId),
       prescriptionNoticeKey(userId),
       directionsVillageKey(userId),
+      rxApprovedKey(userId),
     ]) {
       try {
         await (await SharedPreferences.getInstance()).remove(key);

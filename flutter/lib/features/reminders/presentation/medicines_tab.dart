@@ -23,14 +23,19 @@ import 'package:sehat_saathi/features/reminders/presentation/widgets/today_card.
 /// from the Gaps 4 research (bigger text and buttons, dose-time pictures, a Today card with a week strip): see
 /// parity/design_deviations.md. If the new look is not approved, only the widgets change.
 class MedicinesTab extends ConsumerStatefulWidget {
-  const MedicinesTab({super.key, required this.onOpenReminders, required this.onGoToChat, DateTime Function()? now})
-    : _now = now ?? DateTime.now;
+  const MedicinesTab({
+    super.key,
+    required this.onOpenReminders,
+    required this.onSendPrescription,
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
 
-  /// "रिमाइंडर समय चुनें" and "पर्ची अपलोड करें" (`openMedicineReminderConfiguration`, App.tsx:1446).
+  /// "रिमाइंडर समय चुनें" (`openMedicineReminderConfiguration`, App.tsx:1446).
   final VoidCallback onOpenReminders;
 
-  /// "दूसरी पर्ची अपलोड करें" and the header button after a rejection: back to the chat (App.tsx:1447-1450).
-  final VoidCallback onGoToChat;
+  /// "पर्ची अपलोड करें", "दूसरी पर्ची अपलोड करें" and the header's upload button: the prescription photo screen
+  /// (25 Dec 2026; in the PWA these opened the reminder window or went back to the chat).
+  final VoidCallback onSendPrescription;
 
   final DateTime Function() _now;
 
@@ -156,7 +161,7 @@ class _MedicinesTabState extends ConsumerState<MedicinesTab> {
         icon: verifiedPrescription != null ? LucideIcons.bell : LucideIcons.upload,
         label: verifiedPrescription != null ? texts.configureReminders : texts.uploadRx,
         expand: false,
-        onTap: hasDecisionGuidance && verifiedPrescription == null ? widget.onGoToChat : widget.onOpenReminders,
+        onTap: verifiedPrescription != null ? widget.onOpenReminders : widget.onSendPrescription,
       );
     }
 
@@ -175,7 +180,7 @@ class _MedicinesTabState extends ConsumerState<MedicinesTab> {
     } else if (hasDecisionGuidance) {
       main = null;
     } else if (!hasConfiguredReminders) {
-      main = MedicinesEmptyState(texts: texts, onUpload: widget.onOpenReminders);
+      main = MedicinesEmptyState(texts: texts, onUpload: widget.onSendPrescription);
     } else {
       main = null;
     }
@@ -191,7 +196,7 @@ class _MedicinesTabState extends ConsumerState<MedicinesTab> {
           texts: texts,
           verificationStatus: verificationStatus!,
           reason: draft.patientReviewReason,
-          onResubmit: widget.onGoToChat,
+          onResubmit: widget.onSendPrescription,
         ),
       if (pendingSubmission != null) PendingExtractionCard(texts: texts, submission: pendingSubmission),
       if (hasConfiguredReminders)

@@ -14,7 +14,6 @@ import 'package:sehat_saathi/features/chat/presentation/widgets/chat_input_bar.d
 import 'package:sehat_saathi/features/chat/presentation/widgets/emergency_card.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/message_bubble.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/offline_banner.dart';
-import 'package:sehat_saathi/features/chat/presentation/widgets/prescription_photo_review.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/processing_indicator.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/sos_dial_sheet.dart';
 import 'package:sehat_saathi/features/chat/presentation/widgets/todays_medicines_card.dart';
@@ -24,14 +23,13 @@ import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/directions/presentation/widgets/nearest_centre_card.dart';
 import 'package:sehat_saathi/features/facilities/presentation/widgets/centre_actions.dart';
 import 'package:sehat_saathi/features/facilities/presentation/widgets/service_answer_card.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_photo_controller.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/presentation/rx_prescription_home.dart';
 import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/presentation/voice_status_rows.dart';
 
-/// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck,
-/// the prescription photo review over the chat, and the SOS dial over everything. While the active prescription
+/// The Sehat Saathi chat tab, copied from the PWA (VdaTab.tsx): header, message list, input deck and the SOS dial
+/// over everything. The deck's photo button opens the prescription photo screen. While the active prescription
 /// has reminders, the "Today's medicines" card sits above the messages.
 class ChatScreen extends ConsumerStatefulWidget {
   const ChatScreen({super.key, required this.user, this.visible = true, this.onOpenMedicineReminders});
@@ -64,11 +62,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     super.initState();
     _voice = ref.read(voiceControllerProvider.notifier);
     if (widget.visible) _tellVoice();
-    // A photo taken just before Android closed the app comes back for review (VdaTab.tsx:533-544).
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted) return;
-      ref.read(prescriptionPhotoControllerProvider.notifier).restoreLostPhoto(lang: ref.read(languageProvider));
-    });
   }
 
   @override
@@ -195,8 +188,6 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
     final network = ref.watch(networkStatusProvider);
     final autoVoice = ref.watch(autoVoiceControllerProvider);
     final controller = ref.read(chatControllerProvider.notifier);
-    final camera = ref.watch(prescriptionPhotoControllerProvider);
-    final photos = ref.read(prescriptionPhotoControllerProvider.notifier);
     final voice = ref.watch(voiceControllerProvider);
     final directions = ref.watch(directionsControllerProvider);
     final medicines = ref.watch(medicineRemindersControllerProvider.select((state) => state.snapshot));
@@ -257,28 +248,12 @@ class _ChatScreenState extends ConsumerState<ChatScreen> {
                 recording: voice.phase == VoicePhase.recording,
                 inputClears: voice.inputClears,
                 onTypedSend: _voice.typedQuestionSent,
-                onTakePhoto: () => photos.takePhoto(lang: lang),
-                cameraOpening: camera.opening,
-                cameraError: camera.error,
-                onCloseCameraError: photos.clearError,
-                reviewPhoto: camera.photo,
-                onPickPrescription: ref.read(prescriptionFilePickerProvider).pick,
-                onSendPrescription: controller.sendPrescription,
+                // The prescription photo goes to the reader through its own screen (25 Dec 2026): the chat no
+                // longer uploads prescriptions itself.
+                onTakePhoto: () => unawaited(openRxPhotoScreen(context)),
               ),
             ],
           ),
-          if (camera.photo case final photo?)
-            Positioned.fill(
-              child: PrescriptionPhotoReview(
-                photo: photo,
-                lang: lang,
-                uploading: camera.uploading,
-                chatBusy: chat.isProcessing,
-                onRetake: () => photos.takePhoto(lang: lang),
-                onCancel: photos.cancel,
-                onConfirm: () => photos.confirm(controller.sendPrescription, chatBusy: chat.isProcessing),
-              ),
-            ),
           if (_showSos)
             Positioned.fill(
               child: SosDialSheet(lang: lang, onClose: () => setState(() => _showSos = false)),

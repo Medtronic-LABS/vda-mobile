@@ -32,6 +32,8 @@ void main() {
       expect(ApiClient.timeoutFor('http://x/api/v1/voice/tts'), const Duration(seconds: 150));
       expect(ApiClient.timeoutFor('http://x/api/v1/voice/stt'), const Duration(seconds: 45));
       expect(ApiClient.timeoutFor('http://x/api/v1/sessions/s1/prescriptions'), const Duration(seconds: 90));
+      expect(ApiClient.timeoutFor('http://x/api/v1/rx/uploads'), const Duration(seconds: 90));
+      expect(ApiClient.timeoutFor('http://x/api/v1/rx/link'), const Duration(seconds: 20));
       expect(ApiClient.timeoutFor('http://x/api/v1/auth/login'), const Duration(seconds: 20));
     });
   });

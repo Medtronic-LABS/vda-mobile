@@ -188,16 +188,19 @@ class _ChatInputBarState extends State<ChatInputBar> {
                   onTap: _takePhoto,
                 ),
               ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _DeckButton(
-                  icon: LucideIcons.upload,
-                  label: hi ? 'पर्ची अपलोड करें' : 'Upload Prescription',
-                  filled: false,
-                  enabled: enabled,
-                  onTap: _pickPrescription,
+              // Shown only when a file chooser is given: the chat itself no longer uploads prescriptions.
+              if (widget.onPickPrescription != null) ...[
+                const SizedBox(width: 8),
+                Expanded(
+                  child: _DeckButton(
+                    icon: LucideIcons.upload,
+                    label: hi ? 'पर्ची अपलोड करें' : 'Upload Prescription',
+                    filled: false,
+                    enabled: enabled,
+                    onTap: _pickPrescription,
+                  ),
                 ),
-              ),
+              ],
             ],
           ),
           const SizedBox(height: 8),
