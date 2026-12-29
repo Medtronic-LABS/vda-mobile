@@ -4,16 +4,17 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/audio/chime_player.dart';
-import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/core/widgets/input_box.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
+import 'package:sehat_saathi/features/auth/domain/auth_rules.dart';
 import 'package:sehat_saathi/features/auth/domain/location_options.dart';
+import 'package:sehat_saathi/features/auth/presentation/auth_texts.dart';
 
-/// Sign in / sign up screen, copied from the PWA (vda-mobile/src/components/AuthScreen.tsx).
+/// Sign in / sign up screen, with the PWA's layout (vda-mobile/src/components/AuthScreen.tsx).
 ///
-/// Story 1 is strict parity: same layout, texts, defaults and behaviour, including known issues,
-/// which are marked "KNOWN ISSUE" and listed in parity/known_issues.md.
+/// Mobile number + MPIN (4 or 6 digits) is the app's only sign-in (the backend's patient sign-in). The same checks
+/// as the server run before sending, and each refusal shows the app's own message in the screen language.
 class AuthScreen extends ConsumerStatefulWidget {
   const AuthScreen({super.key, required this.onAuthenticated, this.currentLang = 'hi', this.onLangChange});
 
@@ -35,7 +36,8 @@ const _texts = <String, Map<String, String>>{
     'createAccount': 'प्रोफ़ाइल बनाएं',
     'phoneLabel': 'मोबाइल नंबर',
     'phonePlaceholder': '98XXXXXXXX',
-    'pinLabel': '4-अंकीय सुरक्षा पिन',
+    'pinLabel': 'MPIN (4 या 6 अंक)',
+    'newPinLabel': 'नया MPIN बनाएं (4 या 6 अंक)',
     'pinPlaceholder': '••••',
     'nameLabel': 'पूरा नाम',
     'namePlaceholder': 'उदा. रमेश कुमार',
@@ -51,7 +53,7 @@ const _texts = <String, Map<String, String>>{
     'abhaPlaceholder': '98-XXXX-XXXX-XXXX',
     'signInBtn': 'लॉग इन करें',
     'signUpBtn': 'खाता बनाएं व आगे बढ़ें',
-    'privacyText': 'आपका प्रोफ़ाइल और अपलोड की गई पर्ची VDA सेवा द्वारा सुरक्षित रूप से प्रोसेस और सेव की जा सकती है। चुने हुए रिमाइंडर समय इस फोन में सेव रहते हैं।',
+    'privacyText': 'आपकी प्रोफ़ाइल, पर्ची की फ़ोटो, रिमाइंडर समय और दवा के जवाब VDA सेवा पर सुरक्षित रखे जाते हैं, ताकि आपकी नर्स और डॉक्टर आपकी मदद कर सकें। अपना MPIN किसी को न बताएं।',
   },
   'en': {
     'appName': 'Sehat Saathi',
@@ -61,7 +63,8 @@ const _texts = <String, Map<String, String>>{
     'createAccount': 'Create Profile',
     'phoneLabel': 'Mobile Number',
     'phonePlaceholder': '98XXXXXXXX',
-    'pinLabel': '4-Digit Security PIN',
+    'pinLabel': 'MPIN (4 or 6 digits)',
+    'newPinLabel': 'Create an MPIN (4 or 6 digits)',
     'pinPlaceholder': '••••',
     'nameLabel': 'Full Name',
     'namePlaceholder': 'e.g. Ramesh Kumar',
@@ -77,7 +80,7 @@ const _texts = <String, Map<String, String>>{
     'abhaPlaceholder': '98-XXXX-XXXX-XXXX',
     'signInBtn': 'Sign In',
     'signUpBtn': 'Create Account & Continue',
-    'privacyText': 'Your profile and uploaded prescription may be securely processed and stored by the VDA service. Chosen reminder times stay on this phone.',
+    'privacyText': 'Your profile, prescription photos, reminder times and medicine answers are kept securely by the VDA service, so your nurse and doctor can help you. Never share your MPIN.',
   },
 };
 
@@ -94,10 +97,10 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
   final _fullName = TextEditingController();
   final _age = TextEditingController();
   final _abha = TextEditingController();
-  // KNOWN ISSUE #39 (copied): defaults "male", "Haryana", "Gurugram" although the pilot is in Faridabad.
+  // The pilot is in Ballabgarh, Faridabad: Haryana / Faridabad first (was Gurugram, KNOWN ISSUE #39).
   String _gender = 'male';
   String _state = 'Haryana';
-  String _district = 'Gurugram';
+  String _district = 'Faridabad';
 
   late final AnimationController _spin = AnimationController(vsync: this, duration: const Duration(seconds: 1));
 
@@ -140,59 +143,43 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
     _errorMessage = null;
   });
 
-  static String _lastTenDigits(String value) {
-    final digits = value.replaceAll(RegExp(r'\D'), '');
-    return digits.length > 10 ? digits.substring(digits.length - 10) : digits;
-  }
-
   Future<void> _handleSubmit() async {
     if (_loading) return;
     final chime = ref.read(chimePlayerProvider);
     final service = ref.read(authServiceProvider);
     final hi = _lang == 'hi';
+    final signUp = _mode == 'signup';
     setState(() {
       _errorMessage = null;
       _loading = true;
     });
     _spin.repeat();
     try {
-      final cleanPhone = _lastTenDigits(_phone.text);
-      if (_mode == 'signin') {
-        if (cleanPhone.length != 10) {
-          throw AppException(
-            hi ? 'कृपया 10-अंकीय मोबाइल नंबर दर्ज करें' : 'Please enter a valid 10-digit mobile number',
-          );
-        }
-        if (_pin.text.length != 4) {
-          throw AppException(hi ? 'कृपया अपना 4-अंकीय पिन दर्ज करें' : 'Please enter your 4-digit PIN');
-        }
-        final user = await service.login(cleanPhone, _pin.text);
+      final phone = cleanPhone(_phone.text);
+      final mpin = _pin.text;
+      if (!signUp) {
+        if (phone == null) throw const AuthException(AuthFailure.phone);
+        // Only the length here: the MPIN the patient has (or the ANM gave) is checked by the server.
+        if (mpinProblem(mpin) == AuthFailure.mpinLength) throw const AuthException(AuthFailure.mpinLength);
+        final user = await service.login(phone, mpin);
         chime.play('success');
         widget.onAuthenticated(user);
       } else {
-        if (cleanPhone.length != 10) {
-          throw AppException(
-            hi ? 'कृपया 10-अंकीय मोबाइल नंबर दर्ज करें' : 'Please enter a valid 10-digit mobile number',
-          );
-        }
-        if (_fullName.text.trim().isEmpty) {
-          throw AppException(hi ? 'कृपया अपना पूरा नाम दर्ज करें' : 'Please enter your full name');
-        }
-        if (_pin.text.length != 4) {
-          // KNOWN ISSUE #15 (copied): says "at least 4" although exactly 4 are required.
-          throw AppException(hi ? 'कम से कम 4 अंकों का पिन बनाएं' : 'PIN must be at least 4 digits');
-        }
-        final parsedAge = int.tryParse(_age.text);
-        if (parsedAge == null || parsedAge < 1 || parsedAge > 120) {
-          throw AppException(hi ? 'कृपया सही उम्र दर्ज करें (1-120)' : 'Please enter a valid age (1-120)');
-        }
-        final abha = _abha.text.trim();
+        final name = _fullName.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+        if (name.length < 2) throw const AuthException(AuthFailure.name);
+        if (phone == null) throw const AuthException(AuthFailure.phone);
+        final problem = mpinProblem(mpin);
+        if (problem != null) throw AuthException(problem);
+        final age = int.tryParse(_age.text);
+        if (age == null || age < 1 || age > 120) throw const AuthException(AuthFailure.age);
+        final abha = cleanAbha(_abha.text);
+        if (abha == null) throw const AuthException(AuthFailure.abha);
         final user = await service.signup(
           SignupRequest(
-            phone: cleanPhone,
-            pin: _pin.text,
-            fullName: _fullName.text.trim(),
-            age: parsedAge,
+            phone: phone,
+            mpin: mpin,
+            fullName: name,
+            age: age,
             gender: _gender,
             state: _state,
             district: _district,
@@ -205,7 +192,14 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
       }
     } catch (error) {
       if (!mounted) return;
-      setState(() => _errorMessage = userMessageOf(error));
+      setState(() {
+        _errorMessage = authErrorText(error, hi: hi, signUp: signUp);
+        // The number already has an account: the sign-in form, with the number kept.
+        if (error is AuthException && error.failure == AuthFailure.alreadyRegistered) {
+          _mode = 'signin';
+          _pin.clear();
+        }
+      });
       chime.play('error'); // KNOWN ISSUE #4 (copied): 'error' plays the success tone.
     } finally {
       if (mounted) {
@@ -372,6 +366,16 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
         ],
         _gap,
         _submitButton(),
+        if (!signup)
+          Padding(
+            padding: const EdgeInsets.only(top: 16),
+            child: Text(
+              forgotMpinText(hi: _lang == 'hi'),
+              key: const Key('forgot-mpin'),
+              textAlign: TextAlign.center,
+              style: const TextStyle(fontSize: 12, height: 1.5, color: VdaColors.slate400),
+            ),
+          ),
         if (signup)
           Padding(
             padding: const EdgeInsets.only(top: 16),
@@ -495,6 +499,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
         padding: _boxPadding,
         focusNode: _fullNameFocus,
         child: TextField(
+          key: const Key('name'),
           controller: _fullName,
           focusNode: _fullNameFocus,
           style: _inputText,
@@ -552,7 +557,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        _label(t['pinLabel']!, icon: LucideIcons.lock),
+        _label(_mode == 'signup' ? t['newPinLabel']! : t['pinLabel']!, icon: LucideIcons.lock),
         Stack(
           alignment: Alignment.centerRight,
           children: [
@@ -567,8 +572,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
                 obscureText: !_showPin,
                 obscuringCharacter: '•',
                 keyboardType: TextInputType.number,
-                maxLength: 4,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+                inputFormatters: [FilteringTextInputFormatter.digitsOnly, LengthLimitingTextInputFormatter(6)],
                 textInputAction: _mode == 'signin' ? TextInputAction.done : TextInputAction.next,
                 onSubmitted: _mode == 'signin' ? (_) => _handleSubmit() : null,
                 style: _inputText.copyWith(fontFamily: vdaMonoFont, fontWeight: FontWeight.w700, letterSpacing: 1.4),
@@ -690,6 +694,7 @@ class _AuthScreenState extends ConsumerState<AuthScreen> with SingleTickerProvid
         padding: _boxPadding,
         focusNode: _abhaFocus,
         child: TextField(
+          key: const Key('abha'),
           controller: _abha,
           focusNode: _abhaFocus,
           textInputAction: TextInputAction.done,

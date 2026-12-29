@@ -1,7 +1,7 @@
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 
-/// Texts from ProfileTab.tsx:130-165. The PWA also defines `viewQr`, `phone` and `abhaNumber`, but never shows
-/// them (there is no QR screen), so they are not copied.
+/// The Profile tab's texts (first from ProfileTab.tsx:130-165). The form labels are in both languages now
+/// (they were English only in the PWA, KNOWN ISSUE #40). New texts are DRAFT wording for Dr. Garima.
 const _profileTexts = <String, Map<String, String>>{
   'hi': {
     'profileTab': 'मेरी प्रोफ़ाइल',
@@ -9,13 +9,30 @@ const _profileTexts = <String, Map<String, String>>{
     'ageGender': 'उम्र / लिंग',
     'location': 'स्थान',
     'language': 'पसंदीदा भाषा',
-    'clearLocalData': 'स्थानीय दवा व पर्ची डेटा साफ़ करें',
     'signOut': 'लॉग आउट (Sign Out)',
     'saveChanges': 'परिवर्तन सहेजें',
+    'saving': 'सहेज रहे हैं...',
     'cancel': 'रद्द करें',
     'genderMale': 'पुरुष',
     'genderFemale': 'महिला',
     'genderOther': 'अन्य',
+    'fullName': 'पूरा नाम',
+    'age': 'उम्र',
+    'gender': 'लिंग',
+    'state': 'राज्य',
+    'district': 'ज़िला',
+    'abha': 'ABHA नंबर (वैकल्पिक)',
+    'completeTitle': 'अपनी जानकारी पूरी करें',
+    'completeIntro':
+        'ऐप इस्तेमाल करने से पहले एक बार अपनी उम्र, लिंग और ज़िला बताएं। इससे सही अस्पताल और योजनाएं दिखती हैं।',
+    'completeSave': 'सहेजें और आगे बढ़ें',
+    'changeMpin': 'MPIN बदलें',
+    'currentMpin': 'अभी वाला MPIN',
+    'newMpin': 'नया MPIN (4 या 6 अंक)',
+    'confirmMpin': 'नया MPIN फिर से डालें',
+    'mpinMismatch': 'दोनों नए MPIN एक जैसे नहीं हैं।',
+    'mpinSame': 'नया MPIN पुराने से अलग होना चाहिए।',
+    'mpinChanged': 'आपका MPIN बदल गया है। अगली बार नए MPIN से साइन इन करें।',
   },
   'en': {
     'profileTab': 'My Profile',
@@ -23,13 +40,30 @@ const _profileTexts = <String, Map<String, String>>{
     'ageGender': 'Age / Gender',
     'location': 'Location',
     'language': 'Language',
-    'clearLocalData': 'Clear Local Prescription & Reminder Data',
     'signOut': 'Sign Out',
     'saveChanges': 'Save Changes',
+    'saving': 'Saving...',
     'cancel': 'Cancel',
     'genderMale': 'Male',
     'genderFemale': 'Female',
     'genderOther': 'Other',
+    'fullName': 'Full Name',
+    'age': 'Age',
+    'gender': 'Gender',
+    'state': 'State',
+    'district': 'District',
+    'abha': 'ABHA Number (Optional)',
+    'completeTitle': 'Complete your details',
+    'completeIntro':
+        'Before using the app, tell us your age, gender and district once. This shows the right hospitals and schemes.',
+    'completeSave': 'Save and continue',
+    'changeMpin': 'Change MPIN',
+    'currentMpin': 'Current MPIN',
+    'newMpin': 'New MPIN (4 or 6 digits)',
+    'confirmMpin': 'Enter the new MPIN again',
+    'mpinMismatch': 'The two new MPINs do not match.',
+    'mpinSame': 'The new MPIN must be different from the current one.',
+    'mpinChanged': 'Your MPIN has changed. Use the new MPIN next time you sign in.',
   },
 };
 

@@ -5,6 +5,7 @@ import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/auth/presentation/auth_screen.dart';
+import 'package:sehat_saathi/features/auth/presentation/complete_profile_screen.dart';
 import 'package:sehat_saathi/features/auth/presentation/session_check_failed_screen.dart';
 import 'package:sehat_saathi/features/auth/presentation/splash_screen.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
@@ -24,7 +25,7 @@ class SehatSaathiApp extends StatelessWidget {
 }
 
 /// Chooses the first screen, like the PWA's App.tsx:1303-1348:
-/// splash → (login check failed) → login screen → app.
+/// splash → (login check failed) → login screen → (profile form, once, for an account made before profiles) → app.
 class AuthGate extends ConsumerWidget {
   const AuthGate({super.key});
 
@@ -50,6 +51,8 @@ class AuthGate extends ConsumerWidget {
         onLangChange: ref.read(languageProvider.notifier).set,
         onAuthenticated: controller.signedIn,
       ),
+      // Chat, directions and schemes refuse an account without a profile: it is asked for first.
+      AuthPhase.signedIn when !auth.user!.profileComplete => CompleteProfileScreen(user: auth.user!),
       // A key per patient: switching account resets every screen to the chat tab (PWA App.tsx:142-198).
       AuthPhase.signedIn => AppShell(key: ValueKey(auth.user!.id), user: auth.user!),
     };

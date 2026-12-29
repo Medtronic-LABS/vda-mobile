@@ -13,8 +13,7 @@ import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/chat/presentation/chat_screen.dart';
 import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
 
@@ -53,8 +52,7 @@ void main() {
       sessionStoreProvider.overrideWithValue(MemorySessionStore()),
       chimePlayerProvider.overrideWithValue(RecordingChimePlayer()),
       languageProvider.overrideWith(() => FixedLanguageController('hi')),
-      prescriptionApiProvider.overrideWithValue(FakePrescriptionApi()),
-      reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+      medicinesApiProvider.overrideWithValue(FakeMedicinesApi()),
       autoVoiceControllerProvider.overrideWith(() => _AutoVoice(autoVoice)),
       voiceApiProvider.overrideWithValue(voiceApi),
       voiceRecorderProvider.overrideWithValue(recorder),
@@ -112,11 +110,11 @@ void main() {
     await frames(tester);
     expect(api.turns, isEmpty);
 
-    heard.complete('मेरी दवा कब लेनी है');
+    heard.complete('मुझे सुबह से सिर दर्द है');
     await frames(tester);
     expect(find.text('आपका प्रश्न भेजा जा रहा है:'), findsOneWidget);
-    expect(find.text('मेरी दवा कब लेनी है'), findsWidgets); // the row, and the question in the chat
-    expect(api.turns.single.text, 'मेरी दवा कब लेनी है');
+    expect(find.text('मुझे सुबह से सिर दर्द है'), findsWidgets); // the row, and the question in the chat
+    expect(api.turns.single.text, 'मुझे सुबह से सिर दर्द है');
     expect(tester.widget<TextField>(find.byKey(const Key('chat-input'))).controller!.text, isEmpty);
 
     answer.complete(answerFor('दवा खाने के बाद लें।'));
@@ -128,7 +126,7 @@ void main() {
     await tester.ensureVisible(find.text('नजदीकी सरकारी अस्पताल'));
     await tester.tap(find.text('नजदीकी सरकारी अस्पताल'));
     await tester.pumpAndSettle();
-    expect(api.turns.map((turn) => turn.text), ['मेरी दवा कब लेनी है', 'नजदीकी सरकारी अस्पताल']);
+    expect(api.turns.map((turn) => turn.text), ['मुझे सुबह से सिर दर्द है', 'नजदीकी सरकारी अस्पताल']);
   });
 
   testWidgets('"रद्द करें" throws the recording away', (tester) async {

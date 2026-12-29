@@ -14,9 +14,6 @@ import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
 import 'package:sehat_saathi/features/directions/application/directions_controller.dart';
 import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
 
@@ -69,9 +66,6 @@ void main() {
         chatApiProvider.overrideWithValue(chatApi),
         sessionStoreProvider.overrideWithValue(MemorySessionStore()),
         chimePlayerProvider.overrideWithValue(chime),
-        prescriptionApiProvider.overrideWithValue(FakePrescriptionApi()),
-        prescriptionStatusStoreProvider.overrideWithValue(MemoryPrescriptionStatusStore()),
-        reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
         languageProvider.overrideWith(() => FixedLanguageController(lang)),
         autoVoiceControllerProvider.overrideWith(() => _AutoVoice(autoVoice)),
         voiceApiProvider.overrideWithValue(voiceApi),
@@ -99,11 +93,17 @@ void main() {
   ChatMessage vda(String id, String text) =>
       ChatMessage(id: id, sender: 'vda', text: text, textHi: text, timestamp: '10:00 am');
 
+  /// A Sehat Saathi message arriving in the chat without a question (the chat's state is open to tests).
+  void addSaathiMessage(ProviderContainer container, String id, String text) {
+    final chat = container.read(chatControllerProvider.notifier);
+    chat.state = chat.state.copyWith(messages: [...chat.state.messages, vda(id, text)]);
+  }
+
   group('asking by voice', () {
     test('records, sends the recording, shows the words heard and sends them as a question', () async {
       final container = await openChat();
       final voice = container.read(voiceControllerProvider.notifier);
-      voiceApi.onTranscribe = () => '  When do I take my tablet?  ';
+      voiceApi.onTranscribe = () => '  I have a headache since morning  ';
 
       await voice.toggleListening();
       expect(container.read(voiceControllerProvider).phase, VoicePhase.recording);
@@ -117,14 +117,14 @@ void main() {
 
       expect(recorder.calls, ['start', 'stop']);
       expect(voiceApi.transcribed.single, (bytes: 4096, mimeType: 'audio/mp4', lang: 'en', durationMs: 2400));
-      expect(chatApi.turns.single.text, 'When do I take my tablet?');
+      expect(chatApi.turns.single.text, 'I have a headache since morning');
       expect(seen.map((step) => step.$1).toSet().toList(), [
         VoicePhase.transcribing,
         VoicePhase.autoSending,
         VoicePhase.waitingForVda,
         VoicePhase.idle,
       ]);
-      expect(seen, contains((VoicePhase.autoSending, 'When do I take my tablet?')));
+      expect(seen, contains((VoicePhase.autoSending, 'I have a headache since morning')));
       // Recording start, words heard, then the chat's own chime for a question.
       expect(chime.played, ['start', 'success', 'start']);
       final state = container.read(voiceControllerProvider);
@@ -349,14 +349,13 @@ void main() {
   group('hearing answers', () {
     test('auto-voice reads each new answer once, in turn; messages already there are not read', () async {
       final container = await openChat();
-      final chat = container.read(chatControllerProvider.notifier);
-      chat.addPrescriptionStatusMessage('a:APPROVED:1', 'First notice.');
-      chat.addPrescriptionStatusMessage('b:APPROVED:1', 'Second notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'First notice.');
+      addSaathiMessage(container, 'b:APPROVED:1', 'Second notice.');
       await settle();
 
       expect(voiceApi.synthesized, [(text: 'First notice.', lang: 'en')]); // the greeting is not read
       var state = container.read(voiceControllerProvider);
-      expect(state.speakingMessageId, 'prescription-status-a:APPROVED:1');
+      expect(state.speakingMessageId, 'a:APPROVED:1');
       expect(state.preparing, isTrue);
       expect(player.current.rate, 0.96);
       player.current.start();
@@ -365,7 +364,7 @@ void main() {
       player.current.finish();
       await settle();
       expect(voiceApi.synthesized.map((call) => call.text), ['First notice.', 'Second notice.']);
-      expect(container.read(voiceControllerProvider).speakingMessageId, 'prescription-status-b:APPROVED:1');
+      expect(container.read(voiceControllerProvider).speakingMessageId, 'b:APPROVED:1');
       player.current
         ..start()
         ..finish();
@@ -456,16 +455,14 @@ void main() {
 
     test('Hindi text is spoken with the Hindi voice even in English', () async {
       final container = await openChat();
-      container
-          .read(chatControllerProvider.notifier)
-          .addPrescriptionStatusMessage('a:APPROVED:1', 'दवा खाने के बाद लें।');
+      addSaathiMessage(container, 'a:APPROVED:1', 'दवा खाने के बाद लें।');
       await settle();
       expect(voiceApi.synthesized.single.lang, 'hi');
     });
 
     test('with auto-voice off nothing is read by itself; "Read Aloud" reads, and tapping again stops', () async {
       final container = await openChat(autoVoice: false);
-      container.read(chatControllerProvider.notifier).addPrescriptionStatusMessage('a:APPROVED:1', 'Notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'Notice.');
       await settle();
       expect(voiceApi.synthesized, isEmpty);
 
@@ -504,9 +501,7 @@ void main() {
 
     test('a long general answer is not read by itself, only with "Read Aloud"', () async {
       final container = await openChat();
-      container
-          .read(chatControllerProvider.notifier)
-          .addPrescriptionStatusMessage('x:1:1', 'Some general words. ' * 60);
+      addSaathiMessage(container, 'x:1:1', 'Some general words. ' * 60);
       await settle();
       expect(voiceApi.synthesized, isEmpty);
     });
@@ -514,8 +509,8 @@ void main() {
     test('a new question stops the reading and drops the waiting answers', () async {
       final container = await openChat();
       final chat = container.read(chatControllerProvider.notifier);
-      chat.addPrescriptionStatusMessage('a:APPROVED:1', 'First notice.');
-      chat.addPrescriptionStatusMessage('b:APPROVED:1', 'Second notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'First notice.');
+      addSaathiMessage(container, 'b:APPROVED:1', 'Second notice.');
       await settle();
       await chat.sendMessage('hello');
       await settle();
@@ -527,9 +522,8 @@ void main() {
     test('a failed playback stops quietly and drops the queue (known issue #58)', () async {
       final container = await openChat();
       voiceApi.onSynthesize = (_) => throw AppException('Voice TTS error 503');
-      final chat = container.read(chatControllerProvider.notifier);
-      chat.addPrescriptionStatusMessage('a:APPROVED:1', 'First notice.');
-      chat.addPrescriptionStatusMessage('b:APPROVED:1', 'Second notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'First notice.');
+      addSaathiMessage(container, 'b:APPROVED:1', 'Second notice.');
       await settle();
       final state = container.read(voiceControllerProvider);
       expect(state.speakingMessageId, isNull);
@@ -552,7 +546,7 @@ void main() {
 
     test('switching auto-voice off stops the sound', () async {
       final container = await openChat();
-      container.read(chatControllerProvider.notifier).addPrescriptionStatusMessage('a:APPROVED:1', 'Notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'Notice.');
       await settle();
       await container.read(autoVoiceControllerProvider.notifier).toggle();
       expect(player.stops, 1);
@@ -561,21 +555,20 @@ void main() {
 
     test('leaving the chat stops the sound; answers that came meanwhile are not read later', () async {
       final container = await openChat();
-      final chat = container.read(chatControllerProvider.notifier);
       final voice = container.read(voiceControllerProvider.notifier);
-      chat.addPrescriptionStatusMessage('a:APPROVED:1', 'First notice.');
+      addSaathiMessage(container, 'a:APPROVED:1', 'First notice.');
       await settle();
       voice.chatHidden();
       expect(player.stops, 1);
       expect(container.read(voiceControllerProvider).speakingMessageId, isNull);
 
-      chat.addPrescriptionStatusMessage('b:APPROVED:1', 'Second notice.');
+      addSaathiMessage(container, 'b:APPROVED:1', 'Second notice.');
       await settle();
       voice.chatShown();
       await settle();
       expect(voiceApi.synthesized.map((call) => call.text), ['First notice.']);
 
-      chat.addPrescriptionStatusMessage('c:APPROVED:1', 'Third notice.');
+      addSaathiMessage(container, 'c:APPROVED:1', 'Third notice.');
       await settle();
       expect(voiceApi.synthesized.map((call) => call.text), ['First notice.', 'Third notice.']);
     });

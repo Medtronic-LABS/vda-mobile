@@ -10,13 +10,13 @@ import 'package:sehat_saathi/core/widgets/confirm_dialog.dart';
 import 'package:sehat_saathi/features/auth/application/auth_controller.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/profile/presentation/profile_texts.dart';
+import 'package:sehat_saathi/features/profile/presentation/widgets/change_mpin_overlay.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/edit_profile_overlay.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/language_selector_card.dart';
 import 'package:sehat_saathi/features/profile/presentation/widgets/profile_summary_card.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 /// The Profile tab, copied from the PWA (vda-mobile/src/components/ProfileTab.tsx):
-/// header with "प्रोफ़ाइल बदलें", the patient card, the language card, "clear local data", and log out.
+/// header with "प्रोफ़ाइल बदलें", the patient card, the language card, "MPIN बदलें", "clear local data", and log out.
 ///
 /// The PWA builds this tab afresh each time it is opened (App.tsx:1470), so AppShell does the same.
 class ProfileScreen extends ConsumerStatefulWidget {
@@ -30,27 +30,21 @@ class ProfileScreen extends ConsumerStatefulWidget {
 
 class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   bool _showEditModal = false;
+  bool _showChangeMpin = false;
+  bool _mpinChanged = false;
   String? _logoutError;
 
-  /// KNOWN ISSUE #12 (copied): only the screen language changes; it is not saved to the profile
-  /// (ProfileTab.tsx:245-247), so the saved language returns at the next login.
+  /// The screen language changes at once and is saved to the profile, so the chat answers in it and it stays at
+  /// the next sign-in (it was screen-only in the PWA, KNOWN ISSUE #12). A failed save changes nothing else.
   void _selectLanguage(String lang) {
     ref.read(languageProvider.notifier).set(lang);
     ref.read(chimePlayerProvider).play('start');
-  }
-
-  /// ProfileTab.tsx:123-128. KNOWN ISSUE #38 (copied): English-only confirm text.
-  Future<void> _handleClearData() async {
-    final confirmed = await showConfirmDialog(
-      context,
-      'Clear all local prescriptions and medicine reminders from this phone?',
-    );
-    if (!confirmed || !mounted) return;
-    ref.read(chimePlayerProvider).play('start');
-    // KNOWN ISSUE #6 (copied): despite the label, the PWA only switches the patient's medicine reminders off
-    // (App.tsx:1261-1266, 1480-1482). A failure shows nothing, as in the PWA.
+    if (widget.user.language == lang) return;
     unawaited(
-      ref.read(medicineRemindersControllerProvider.notifier).disableAll().then<void>((_) {}, onError: (Object _) {}),
+      ref
+          .read(authControllerProvider.notifier)
+          .updateProfile(ProfileUpdate.language(lang))
+          .then<void>((_) {}, onError: (Object _) {}),
     );
   }
 
@@ -100,12 +94,27 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
                     LanguageSelectorCard(title: t['language']!, selected: lang, onSelect: _selectLanguage),
                     const SizedBox(height: 16),
                     _ProfileActionButton(
-                      key: const Key('profile-clear-data'),
-                      icon: LucideIcons.trash2,
-                      iconColor: VdaColors.slate500,
-                      label: t['clearLocalData']!,
-                      onTap: _handleClearData,
+                      key: const Key('profile-change-mpin'),
+                      icon: LucideIcons.keyRound,
+                      iconColor: VdaColors.emerald400,
+                      label: t['changeMpin']!,
+                      onTap: () => setState(() {
+                        _mpinChanged = false;
+                        _showChangeMpin = true;
+                      }),
                     ),
+                    if (_mpinChanged) ...[
+                      const SizedBox(height: 8),
+                      Semantics(
+                        liveRegion: true,
+                        child: Text(
+                          t['mpinChanged']!,
+                          key: const Key('profile-mpin-changed'),
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(fontSize: 12, height: 1.4, color: VdaColors.emerald300),
+                        ),
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     _ProfileActionButton(
                       key: const Key('profile-logout'),
@@ -145,6 +154,14 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
               ),
             ),
           ),
+          if (_showChangeMpin)
+            Positioned.fill(
+              child: ChangeMpinOverlay(
+                texts: t,
+                onClose: () => setState(() => _showChangeMpin = false),
+                onChanged: () => setState(() => _mpinChanged = true),
+              ),
+            ),
         ],
       ),
     );

@@ -12,10 +12,11 @@ import 'package:sehat_saathi/features/directions/application/directions_controll
 import 'package:sehat_saathi/features/facilities/application/patient_directory_controller.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
-import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_providers.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/shell/presentation/app_shell.dart';
 import 'package:sehat_saathi/features/voice/application/voice_controller.dart';
 
@@ -38,6 +39,7 @@ void main() {
   late FakeVoiceRecorder recorder;
   late FakeDeviceLocation location;
   late FakeDirectionsApi directions;
+  late FakeMedicinesApi medicines;
   final user = UserProfile.fromJson(userJson());
 
   Future<void> pumpShell(WidgetTester tester, {String lang = 'hi'}) async {
@@ -54,6 +56,8 @@ void main() {
           directionsApiProvider.overrideWithValue(directions),
           voiceRecorderProvider.overrideWithValue(recorder),
           languageProvider.overrideWith(() => _FixedLanguage(lang)),
+          rxStatusControllerProvider.overrideWith(FixedRxStatusController.new),
+          medicinesApiProvider.overrideWithValue(medicines),
         ],
         child: MaterialApp(home: AppShell(user: user)),
       ),
@@ -67,6 +71,7 @@ void main() {
     recorder = FakeVoiceRecorder();
     location = FakeDeviceLocation();
     directions = FakeDirectionsApi();
+    medicines = FakeMedicinesApi(plan: samplePlan(), today: sampleToday());
   });
 
   testWidgets('shows the four live tabs with the PWA Hindi labels, chat first', (tester) async {
@@ -76,6 +81,37 @@ void main() {
     expect(find.text('अस्पताल व योजनाएं'), findsOneWidget);
     expect(find.text('प्रोफाइल'), findsOneWidget);
     expect(find.text('मेरी रिपोर्ट'), findsNothing); // Reports is switched off in the PWA too
+  });
+
+  testWidgets('a patient already approved when the app opens: the medicines load once, after the first frame', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.5;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          chimePlayerProvider.overrideWithValue(chime),
+          authServiceProvider.overrideWithValue(auth),
+          authControllerProvider.overrideWith(() => SignedInAuthController(user)),
+          chatApiProvider.overrideWithValue(FakeChatApi()),
+          sessionStoreProvider.overrideWithValue(MemorySessionStore()),
+          facilitiesApiProvider.overrideWithValue(facilities),
+          deviceLocationProvider.overrideWithValue(location),
+          directionsApiProvider.overrideWithValue(directions),
+          voiceRecorderProvider.overrideWithValue(recorder),
+          languageProvider.overrideWith(() => _FixedLanguage('hi')),
+          rxStatusControllerProvider.overrideWith(FixedRxStatusController.new),
+          medicinesApiProvider.overrideWithValue(medicines),
+        ],
+        child: MaterialApp(home: AppShell(user: user)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect([medicines.planCalls, medicines.todayCalls], [1, 1]);
+    expect(find.byKey(const Key('chat-due-now')), findsOneWidget);
   });
 
   testWidgets('English labels match the PWA', (tester) async {
@@ -89,7 +125,7 @@ void main() {
     await pumpShell(tester);
     await tester.tap(find.byKey(const Key('tab-reminders')));
     await tester.pumpAndSettle();
-    expect(find.text('मेरी दवाइयां व रिमाइंडर'), findsOneWidget); // the real Medicines tab
+    expect(find.text('मेरी दवाइयाँ'), findsOneWidget); // the real Medicines tab
     expect(chime.played, ['start']);
   });
 
@@ -114,7 +150,7 @@ void main() {
     await tester.tap(find.byKey(const Key('tab-profile')));
     await tester.pumpAndSettle();
     expect(find.text('मेरी प्रोफ़ाइल'), findsOneWidget);
-    expect(find.text('+91 9876543210'), findsOneWidget);
+    expect(find.text('+91 9000000001'), findsOneWidget);
   });
 
   testWidgets('no warning banner when the login was saved securely', (tester) async {
@@ -128,17 +164,16 @@ void main() {
     expect(find.textContaining('सुरक्षित रूप से सेव नहीं हो पाया'), findsOneWidget);
   });
 
-  group('prescription status checks and banner (App.tsx:722-748, 1359-1367)', () {
-    late FakePrescriptionApi prescriptions;
-    late MemoryPrescriptionStatusStore statusStore;
-    const approvedHi = 'कम्युनिटी हेल्थ ऑफिसर (CHO) ने आपकी पर्ची मंज़ूर कर दी है। दवाइयाँ देखें और रिमाइंडर सेट करें।';
+  group('an approved patient: medicines, status checks and the decision banner', () {
+    late FakeRxApi rxApi;
+    late FakePrescriptionCamera camera;
 
     setUp(() {
-      prescriptions = FakePrescriptionApi();
-      statusStore = MemoryPrescriptionStatusStore();
+      rxApi = FakeRxApi(); // a CHO has approved the prescription
+      camera = FakePrescriptionCamera();
     });
 
-    /// The shell for a signed-in patient whose chat session ('session-1') gets created.
+    /// The shell for a signed-in, approved patient.
     Future<void> pumpSignedIn(WidgetTester tester, {String lang = 'hi'}) async {
       tester.view.physicalSize = const Size(1080, 2400);
       tester.view.devicePixelRatio = 2.5;
@@ -151,13 +186,15 @@ void main() {
             authControllerProvider.overrideWith(() => SignedInAuthController(user)),
             chatApiProvider.overrideWithValue(FakeChatApi()),
             sessionStoreProvider.overrideWithValue(MemorySessionStore()),
-            prescriptionApiProvider.overrideWithValue(prescriptions),
-            prescriptionStatusStoreProvider.overrideWithValue(statusStore),
-            reminderStoreStorageProvider.overrideWithValue(MemoryReminderStoreStorage()),
+            medicinesApiProvider.overrideWithValue(medicines),
             facilitiesApiProvider.overrideWithValue(facilities),
             deviceLocationProvider.overrideWithValue(location),
             directionsApiProvider.overrideWithValue(directions),
             languageProvider.overrideWith(() => _FixedLanguage(lang)),
+            rxApiProvider.overrideWithValue(rxApi),
+            rxApprovalStoreProvider.overrideWithValue(MemoryRxApprovalStore()),
+            prescriptionCameraProvider.overrideWithValue(camera),
+            prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
           ],
           child: MaterialApp(home: AppShell(user: user)),
         ),
@@ -166,6 +203,24 @@ void main() {
     }
 
     Finder banner() => find.byKey(const Key('prescription-status-banner'));
+
+    void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) {
+      for (final state in states) {
+        tester.binding.handleAppLifecycleStateChanged(state);
+      }
+    }
+
+    /// A photo sent earlier and still waiting, then [later] at the next check.
+    void waitingThen(RxRecentPhoto later) {
+      var calls = 0;
+      rxApi.onStatus = () {
+        calls++;
+        return RxStatus(
+          approved: true,
+          photos: [if (calls == 1) const RxRecentPhoto(id: 9, state: RxPhotoState.received) else later],
+        );
+      };
+    }
 
     testWidgets('hospitals and schemes load at sign-in, before their tab is opened (App.tsx:337-342)', (tester) async {
       facilities.onFacilities = () => const FacilityDirectory(
@@ -198,16 +253,14 @@ void main() {
 
       // Back from the phone's settings, or after a while: where the phone is now, without asking.
       final looks = location.asks.length;
-      for (final state in [
+      setLifecycle(tester, [
         AppLifecycleState.inactive,
         AppLifecycleState.hidden,
         AppLifecycleState.paused,
         AppLifecycleState.hidden,
         AppLifecycleState.inactive,
         AppLifecycleState.resumed,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
+      ]);
       await tester.pumpAndSettle();
       expect(location.asks.length, looks + 1);
       expect(location.asks.last, isFalse);
@@ -232,72 +285,69 @@ void main() {
       expect(find.text('पात्रता के लिए आधिकारिक सत्यापन जरूरी है।'), findsNothing); // back on hospitals
     });
 
-    testWidgets('Medicines: the reminder window opens over everything, and X closes it (App.tsx:1378-1391)', (
-      tester,
-    ) async {
-      prescriptions.onCurrent = () => CurrentPrescriptionState(activePlan: verifiedPlan());
+    testWidgets('the medicines load at start; the chat shows what is due and its link opens Medicines', (tester) async {
       await pumpSignedIn(tester);
-      await tester.tap(find.byKey(const Key('tab-reminders')));
-      await tester.pumpAndSettle();
-      expect(find.text('स्वास्थ्यकर्मी द्वारा सत्यापित दवाइयाँ'), findsOneWidget);
+      expect([medicines.planCalls, medicines.todayCalls], [1, 1]);
+      expect(find.byKey(const Key('chat-due-now')), findsOneWidget);
 
-      await tester.tap(find.byKey(const Key('medicines-configure')));
+      await tester.tap(find.byKey(const Key('chat-due-now-open')));
       await tester.pumpAndSettle();
-      expect(find.byKey(const Key('medicine-reminders-screen')), findsOneWidget);
-      expect(find.text('इस पर्ची में डॉक्टर ने ये दवाइयाँ लिखी हैं:'), findsOneWidget);
-
-      await tester.tap(find.byKey(const Key('reminders-close')));
-      await tester.pumpAndSettle();
-      expect(find.byKey(const Key('medicine-reminders-screen')), findsNothing);
-      expect(chime.played, ['start'], reason: 'only the tab tap chimes');
+      expect(find.text('मेरी दवाइयाँ'), findsOneWidget);
+      expect(chime.played, ['start'], reason: 'the switch chimes like a tab tap');
+      expect(medicines.todayCalls, 2, reason: 'opening Medicines loads again');
+      await tester.scrollUntilVisible(find.byKey(const Key('plan-medicine-1')), 300);
+      expect(find.byKey(const Key('plan-medicine-1')), findsOneWidget);
     });
 
-    testWidgets('Medicines: after a rejection, "upload another" goes back to the chat without a chime', (tester) async {
-      prescriptions.onCurrent = () => const CurrentPrescriptionState(
-        latestSubmission: PrescriptionSubmission(
-          id: 'rec-2',
-          extractionStatus: 'EXTRACTED',
-          verificationStatus: 'REJECTED',
-        ),
-      );
-      await pumpSignedIn(tester);
-      await tester.tap(find.byKey(const Key('tab-reminders')));
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const Key('medicines-submit-again')));
-      await tester.pumpAndSettle();
-      expect(find.text('पर्ची स्वीकार नहीं हुई'), findsNothing, reason: 'the chat tab is showing again');
-      expect(chime.played, ['start']);
-    });
-
-    void setLifecycle(WidgetTester tester, List<AppLifecycleState> states) {
-      for (final state in states) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
-    }
-
-    testWidgets('checks once when the chat session is ready, then every 60 s', (tester) async {
-      await pumpSignedIn(tester);
-      expect(prescriptions.statusSessionIds, ['session-1']);
-
-      await tester.pump(const Duration(seconds: 59));
-      expect(prescriptions.statusChecks, 1);
-      await tester.pump(const Duration(seconds: 1));
-      expect(prescriptions.statusChecks, 2);
-      await tester.pump(const Duration(seconds: 60));
-      expect(prescriptions.statusChecks, 3);
-    });
-
-    testWidgets('no 60 s checks in the background; one check when the app is shown again', (tester) async {
+    testWidgets('each return to the app loads the medicines again', (tester) async {
       await pumpSignedIn(tester);
       addTearDown(() => setLifecycle(tester, [AppLifecycleState.resumed]));
       setLifecycle(tester, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
-
       await tester.pump(const Duration(seconds: 120));
-      expect(prescriptions.statusChecks, 1);
+      expect(medicines.todayCalls, 1);
+      setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
+      await tester.pumpAndSettle();
+      expect(medicines.todayCalls, 2);
+    });
 
+    testWidgets('Medicines: "send a new prescription" opens the photo screen, no chime', (tester) async {
+      await pumpSignedIn(tester);
+      await tester.tap(find.byKey(const Key('tab-reminders')));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.byKey(const Key('medicines-send-prescription')), 300);
+      await tester.tap(find.byKey(const Key('medicines-send-prescription')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-home')), findsOneWidget);
+      expect(find.byKey(const Key('rx-locked')), findsNothing, reason: 'approved: no lock message');
+      expect(chime.played, ['start']);
+
+      await tester.tap(find.byKey(const Key('rx-back')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-home')), findsNothing);
+      expect(find.text('मेरी दवाइयाँ'), findsOneWidget, reason: 'back on the Medicines tab');
+    });
+
+    testWidgets('approved with nothing waiting: no minute checks', (tester) async {
+      await pumpSignedIn(tester);
+      expect(rxApi.statusCalls, 1);
+      await tester.pump(const Duration(seconds: 180));
+      expect(rxApi.statusCalls, 1);
+    });
+
+    testWidgets('a photo waiting for the ANM is checked every minute, only while the app is shown', (tester) async {
+      rxApi.onStatus = () =>
+          const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.received)]);
+      await pumpSignedIn(tester);
+      await tester.pump(const Duration(seconds: 60));
+      expect(rxApi.statusCalls, 2);
+
+      addTearDown(() => setLifecycle(tester, [AppLifecycleState.resumed]));
+      setLifecycle(tester, [AppLifecycleState.inactive, AppLifecycleState.hidden, AppLifecycleState.paused]);
+      await tester.pump(const Duration(seconds: 120));
+      expect(rxApi.statusCalls, 2);
       setLifecycle(tester, [AppLifecycleState.hidden, AppLifecycleState.inactive, AppLifecycleState.resumed]);
       await tester.pump();
-      expect(prescriptions.statusChecks, 2);
+      expect(rxApi.statusCalls, 3, reason: 'one check when the app is shown again');
     });
 
     testWidgets('reads the profile again each time the app is shown; a failure is ignored (App.tsx:750-762)', (
@@ -322,62 +372,272 @@ void main() {
       expect(find.text('सेहत साथी'), findsNWidgets(2)); // still signed in, nothing shown
     });
 
-    testWidgets('a health-worker approval shows the green banner and the same chat message', (tester) async {
-      prescriptions.onCurrent = () => statusReply('VERIFIED');
+    testWidgets('the ANM checks a waiting photo: a green banner with "देखें" and "ठीक है"', (tester) async {
+      waitingThen(const RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true));
       await pumpSignedIn(tester);
+      expect(banner(), findsNothing, reason: 'still waiting');
 
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
       expect(banner(), findsOneWidget);
-      expect(find.descendant(of: banner(), matching: find.text(approvedHi)), findsOneWidget);
+      expect(
+        find.descendant(of: banner(), matching: find.text('आपकी ANM ने आपका पर्चा जाँच लिया है।')),
+        findsOneWidget,
+      );
+      expect(find.descendant(of: banner(), matching: find.text('देखें')), findsOneWidget);
       expect(find.descendant(of: banner(), matching: find.text('ठीक है')), findsOneWidget);
-      final color = (tester.widget<Container>(banner()).color);
-      expect(color, VdaColors.emerald900);
-      expect(find.text(approvedHi), findsNWidgets(2)); // banner + chat message
+      expect(tester.widget<Container>(banner()).color, VdaColors.emerald900);
     });
 
-    testWidgets('"ठीक है" hides the banner; the chat message stays', (tester) async {
-      prescriptions.onCurrent = () => statusReply('VERIFIED');
+    testWidgets('a newer prescription approved while the app is open: its medicines and visits load again', (
+      tester,
+    ) async {
+      var calls = 0;
+      rxApi.onStatus = () {
+        calls++;
+        final waiting = calls == 1;
+        return RxStatus(
+          approved: true,
+          photos: [
+            RxRecentPhoto(id: 9, state: waiting ? RxPhotoState.received : RxPhotoState.checked, active: !waiting),
+            RxRecentPhoto(id: 5, state: RxPhotoState.checked, active: waiting),
+          ],
+        );
+      };
       await pumpSignedIn(tester);
+      expect([medicines.planCalls, medicines.todayCalls], [1, 1]);
+
+      await tester.pump(const Duration(seconds: 60)); // the ANM approved photo 9 meanwhile
+      await tester.pumpAndSettle();
+      expect(banner(), findsOneWidget);
+      expect([medicines.planCalls, medicines.todayCalls], [2, 2], reason: 'the new plan replaces the old');
+
+      // A later check with nothing new does not load them again.
+      await ProviderScope.containerOf(tester.element(find.byType(AppShell)))
+          .read(rxStatusControllerProvider.notifier)
+          .refresh();
+      await tester.pumpAndSettle();
+      expect([medicines.planCalls, medicines.todayCalls], [2, 2]);
+    });
+
+    testWidgets('"ठीक है" hides the banner, and later checks do not bring it back', (tester) async {
+      waitingThen(const RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true));
+      await pumpSignedIn(tester);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
 
       await tester.tap(find.byKey(const Key('prescription-status-dismiss')));
       await tester.pumpAndSettle();
       expect(banner(), findsNothing);
-      expect(statusStore.notices, isEmpty);
-      expect(find.text(approvedHi), findsOneWidget); // the chat message
-
-      await tester.pump(const Duration(seconds: 60)); // the next check does not bring it back
+      await ProviderScope.containerOf(tester.element(find.byType(AppShell)))
+          .read(rxStatusControllerProvider.notifier)
+          .refresh();
+      await tester.pumpAndSettle();
       expect(banner(), findsNothing);
     });
 
-    testWidgets('English app: English notice and "Dismiss"', (tester) async {
-      prescriptions.onCurrent = () => statusReply('REJECTED');
+    testWidgets('a clearer photo asked for: an amber banner in English; "See" opens the photo screen', (tester) async {
+      waitingThen(const RxRecentPhoto(id: 9, state: RxPhotoState.sendClearer, note: 'Photo is blurred'));
       await pumpSignedIn(tester, lang: 'en');
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+
       expect(
-        find.descendant(
-          of: banner(),
-          matching: find.text('Your prescription was not approved. Check the Medicines tab.'),
-        ),
+        find.descendant(of: banner(), matching: find.text('Please send a clearer photo of your prescription.')),
         findsOneWidget,
       );
-      expect(find.descendant(of: banner(), matching: find.text('Dismiss')), findsOneWidget);
+      expect(find.descendant(of: banner(), matching: find.text('OK')), findsOneWidget);
+      expect(tester.widget<Container>(banner()).color, VdaColors.amber950);
+
+      await tester.tap(find.byKey(const Key('prescription-status-open')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('rx-home')), findsOneWidget);
+      expect(find.text('Message from your ANM: Photo is blurred'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('rx-back')));
+      await tester.pumpAndSettle();
+      expect(banner(), findsNothing, reason: 'seen: the banner goes');
     });
 
-    testWidgets('no banner while the prescription is still pending', (tester) async {
-      prescriptions.onCurrent = () => statusReply('PENDING_VERIFICATION');
+    testWidgets('a decision made while the app was closed shows no banner (notifications will tell)', (tester) async {
+      rxApi.onStatus = () =>
+          const RxStatus(approved: true, photos: [RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true)]);
       await pumpSignedIn(tester);
       expect(banner(), findsNothing);
     });
 
-    testWidgets('a failed check shows nothing and the next one still runs', (tester) async {
+    testWidgets('a failed check shows nothing, and the next one still shows the decision', (tester) async {
       var calls = 0;
-      prescriptions.onCurrent = () {
+      rxApi.onStatus = () {
         calls++;
-        if (calls == 1) throw Exception('offline');
-        return statusReply('VERIFIED');
+        if (calls == 2) throw const RxApiException(RxFailure.network);
+        return RxStatus(
+          approved: true,
+          photos: [
+            if (calls == 1)
+              const RxRecentPhoto(id: 9, state: RxPhotoState.received)
+            else
+              const RxRecentPhoto(id: 9, state: RxPhotoState.checked, active: true),
+          ],
+        );
       };
       await pumpSignedIn(tester);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
       expect(banner(), findsNothing);
       await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
       expect(banner(), findsOneWidget);
+    });
+  });
+
+  group('prescription first: medicines and chat open after the CHO approves (23 Dec 2026)', () {
+    late FakeRxApi rxApi;
+    late MemoryRxApprovalStore approvals;
+    late FakePrescriptionCamera camera;
+
+    setUp(() {
+      rxApi = FakeRxApi(approved: false);
+      approvals = MemoryRxApprovalStore();
+      camera = FakePrescriptionCamera();
+    });
+
+    Future<void> pumpPatient(WidgetTester tester, {String lang = 'hi'}) async {
+      tester.view.physicalSize = const Size(1080, 2400);
+      tester.view.devicePixelRatio = 2.5;
+      addTearDown(tester.view.reset);
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            chimePlayerProvider.overrideWithValue(chime),
+            authServiceProvider.overrideWithValue(auth),
+            authControllerProvider.overrideWith(() => SignedInAuthController(user)),
+            chatApiProvider.overrideWithValue(FakeChatApi()),
+            sessionStoreProvider.overrideWithValue(MemorySessionStore()),
+            medicinesApiProvider.overrideWithValue(medicines),
+            facilitiesApiProvider.overrideWithValue(facilities),
+            deviceLocationProvider.overrideWithValue(location),
+            directionsApiProvider.overrideWithValue(directions),
+            voiceRecorderProvider.overrideWithValue(recorder),
+            languageProvider.overrideWith(() => _FixedLanguage(lang)),
+            rxApiProvider.overrideWithValue(rxApi),
+            rxApprovalStoreProvider.overrideWithValue(approvals),
+            prescriptionCameraProvider.overrideWithValue(camera),
+            prescriptionPhotoFileProvider.overrideWithValue(instantPhotoFile),
+          ],
+          child: MaterialApp(home: AppShell(user: user)),
+        ),
+      );
+      await tester.pumpAndSettle();
+    }
+
+    Finder key(String value) => find.byKey(Key(value));
+
+    testWidgets('before approval: the photo screen comes first, with the lock message; no chat', (tester) async {
+      await pumpPatient(tester);
+      expect(key('rx-home'), findsOneWidget);
+      expect(key('rx-locked'), findsOneWidget);
+      expect(find.text('पहले अपना पर्चा भेजें'), findsOneWidget);
+      expect(key('rx-take-photo'), findsOneWidget);
+      expect(key('chat-mic'), findsNothing);
+      expect(rxApi.statusCalls, 1);
+    });
+
+    testWidgets('before approval: Medicines is locked and leads to the photo screen', (tester) async {
+      await pumpPatient(tester);
+      await tester.tap(key('tab-reminders'));
+      await tester.pumpAndSettle();
+      expect(key('rx-medicines-locked'), findsOneWidget);
+      expect(find.text('मेरी दवाइयाँ'), findsNothing);
+      expect(medicines.todayCalls, 0, reason: 'nothing is asked before approval');
+
+      await tester.tap(key('rx-go-to-prescription'));
+      await tester.pumpAndSettle();
+      expect(key('rx-home'), findsOneWidget);
+    });
+
+    testWidgets('before approval: hospitals and schemes, the profile and 108 stay open', (tester) async {
+      await pumpPatient(tester);
+      await tester.tap(key('rx-emergency'));
+      await tester.pumpAndSettle();
+      expect(key('dial-108'), findsOneWidget);
+      await tester.tap(key('sos-done'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(key('tab-facilities'));
+      await tester.pumpAndSettle();
+      expect(key('rx-home'), findsNothing);
+      expect(facilities.facilityCalls, greaterThan(0));
+
+      await tester.tap(key('tab-profile'));
+      await tester.pumpAndSettle();
+      expect(find.text('मेरी प्रोफ़ाइल'), findsOneWidget);
+    });
+
+    testWidgets('English lock message', (tester) async {
+      await pumpPatient(tester, lang: 'en');
+      expect(find.text('First, send your prescription'), findsOneWidget);
+      expect(find.text('Take photo'), findsOneWidget);
+    });
+
+    testWidgets('the CHO approves: the next check (every minute) opens the chat and remembers it', (tester) async {
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsNothing);
+
+      rxApi.onStatus = () => const RxStatus(approved: true, photos: []);
+      await tester.pump(const Duration(seconds: 60));
+      await tester.pumpAndSettle();
+      expect(key('chat-mic'), findsOneWidget);
+      expect(key('rx-home'), findsNothing);
+      expect(approvals.approved, {user.id});
+      expect(medicines.todayCalls, 1, reason: 'the medicines load as soon as the app opens');
+
+      final calls = rxApi.statusCalls;
+      await tester.pump(const Duration(seconds: 120));
+      expect(rxApi.statusCalls, calls, reason: 'no minute checks once approved');
+    });
+
+    testWidgets('an approval remembered on the phone opens the app even when offline', (tester) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => throw const RxApiException(RxFailure.network);
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsOneWidget);
+      await tester.tap(key('tab-reminders'));
+      await tester.pumpAndSettle();
+      expect(find.text('मेरी दवाइयाँ'), findsOneWidget);
+    });
+
+    testWidgets('a photo lost when Android closed the app comes back on the photo screen (locked)', (tester) async {
+      camera.lost = cameraJpeg();
+      await pumpPatient(tester);
+      expect(key('rx-locked'), findsOneWidget);
+      expect(key('rx-preview'), findsOneWidget);
+    });
+
+    testWidgets('a photo lost when Android closed the app opens the photo screen over the chat (approved)', (
+      tester,
+    ) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => const RxStatus(approved: true, photos: []);
+      camera.lost = cameraJpeg();
+      await pumpPatient(tester);
+      expect(key('rx-back'), findsOneWidget, reason: 'opened over the app');
+      expect(key('rx-preview'), findsOneWidget);
+      expect(key('rx-locked'), findsNothing);
+    });
+
+    testWidgets('only the server can lock an approved patient again', (tester) async {
+      approvals.approved.add(user.id);
+      rxApi.onStatus = () => const RxStatus(approved: null, photos: []);
+      await pumpPatient(tester);
+      expect(key('chat-mic'), findsOneWidget, reason: 'no answer about approval keeps it open');
+
+      rxApi.onStatus = () => const RxStatus(approved: false, photos: []);
+      await ProviderScope.containerOf(tester.element(find.byType(AppShell)))
+          .read(rxStatusControllerProvider.notifier)
+          .refresh();
+      await tester.pumpAndSettle();
+      expect(key('rx-locked'), findsOneWidget);
+      expect(approvals.approved, isEmpty);
     });
   });
 }

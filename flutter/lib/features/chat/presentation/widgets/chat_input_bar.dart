@@ -2,11 +2,10 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:sehat_saathi/app/theme.dart';
 import 'package:sehat_saathi/core/widgets/tailwind_animations.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_file_rules.dart';
-import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
 
-/// The bottom input deck of the chat, copied from the PWA (VdaTab.tsx:939-1090): photo and upload buttons,
-/// suggestion chips, the text box with its send button, and the big microphone button.
+/// The bottom input deck of the chat, copied from the PWA (VdaTab.tsx:939-1090): the photo button, suggestion
+/// chips, the text box with its send button, and the big microphone button. The prescription photo goes to its own
+/// screen (25 Dec 2026), so the PWA's upload button, paperclip and file strip are not here.
 /// Everything is disabled while an answer is being prepared or a voice question is on its way.
 class ChatInputBar extends StatefulWidget {
   const ChatInputBar({
@@ -15,12 +14,6 @@ class ChatInputBar extends StatefulWidget {
     required this.enabled,
     required this.onSend,
     this.onTakePhoto,
-    this.cameraOpening = false,
-    this.cameraError,
-    this.onCloseCameraError,
-    this.reviewPhoto,
-    this.onPickPrescription,
-    this.onSendPrescription,
     this.onMicTap,
     this.recording = false,
     this.inputClears = 0,
@@ -31,26 +24,8 @@ class ChatInputBar extends StatefulWidget {
   final bool enabled;
   final ValueChanged<String> onSend;
 
-  /// Opens the camera for "फोटो खींचें" (VdaTab.tsx:511-530, 941-943).
+  /// "फोटो खींचें": opens the prescription photo screen.
   final VoidCallback? onTakePhoto;
-
-  /// The camera is opening: the button reads "कैमरा खुल रहा है…" and is disabled (VdaTab.tsx:941-942).
-  final bool cameraOpening;
-
-  /// A camera problem, shown in the same red strip as a file problem (the PWA has one `attachmentError`).
-  final String? cameraError;
-
-  /// Clears [cameraError]: the strip's X, and choosing a file, clear it (VdaTab.tsx:460, 1017-1019).
-  final VoidCallback? onCloseCameraError;
-
-  /// The photo in the review screen. A new one clears a chosen file and the red strip (VdaTab.tsx:505-508).
-  final PrescriptionFile? reviewPhoto;
-
-  /// Opens the file chooser for "पर्ची अपलोड करें" and the paperclip (VdaTab.tsx:944-946, 1037-1045).
-  final Future<PickedPrescription?> Function()? onPickPrescription;
-
-  /// Sends the chosen file with the typed text, or "[Prescription Attachment: <name>]" when nothing was typed.
-  final void Function(PrescriptionFile file, String text)? onSendPrescription;
 
   /// The big microphone: starts and stops a voice question (VdaTab.tsx:397-409, 1067-1088).
   final VoidCallback? onMicTap;
@@ -73,12 +48,6 @@ class _ChatInputBarState extends State<ChatInputBar> {
   final _text = TextEditingController();
   final _focus = FocusNode();
 
-  /// The checked file waiting to be sent, shown in the file strip (VdaTab.tsx:987-1013).
-  PrescriptionFile? _selectedFile;
-
-  /// The red strip for a file that cannot be sent (VdaTab.tsx:1015-1022).
-  String? _attachmentError;
-
   @override
   void initState() {
     super.initState();
@@ -89,12 +58,6 @@ class _ChatInputBarState extends State<ChatInputBar> {
   @override
   void didUpdateWidget(ChatInputBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final photo = widget.reviewPhoto;
-    // build always follows didUpdateWidget, so no setState is needed.
-    if (photo != null && !identical(photo, oldWidget.reviewPhoto)) {
-      _selectedFile = null;
-      _attachmentError = null;
-    }
     // A voice question was sent: empty the text box (the PWA's setInputText(''), VdaTab.tsx:361).
     if (widget.inputClears != oldWidget.inputClears) _text.clear();
   }
@@ -106,51 +69,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
     super.dispose();
   }
 
-  /// VdaTab.tsx:511-515: a new attempt clears the red strip.
-  void _takePhoto() {
-    setState(() => _attachmentError = null);
-    widget.onTakePhoto?.call();
-  }
-
-  /// The strip's X clears the one error slot, whichever step set it.
-  void _closeError() {
-    setState(() => _attachmentError = null);
-    widget.onCloseCameraError?.call();
-  }
-
-  /// VdaTab.tsx:557-567. The file is sent without waiting, and the box and strip clear at once.
+  /// VdaTab.tsx:557-567: the box clears at once.
   void _send() {
     final text = _text.text.trim();
-    final file = _selectedFile;
-    if ((text.isEmpty && file == null) || !widget.enabled) return;
-    if (file != null) {
-      widget.onSendPrescription?.call(file, text.isNotEmpty ? text : '[Prescription Attachment: ${file.name}]');
-    } else {
-      widget.onSend(text);
-    }
+    if (text.isEmpty || !widget.enabled) return;
+    widget.onSend(text);
     _text.clear();
-    setState(() => _selectedFile = null);
     widget.onTypedSend?.call();
-  }
-
-  /// VdaTab.tsx:459-483: check the type, then the size, then keep the file.
-  /// KNOWN ISSUE #45 (copied): a rejected file does not clear a file chosen earlier.
-  Future<void> _pickPrescription() async {
-    final pick = widget.onPickPrescription;
-    if (pick == null) return;
-    setState(() => _attachmentError = null);
-    widget.onCloseCameraError?.call();
-    final picked = await pick();
-    if (picked == null || !mounted) return;
-    // PARITY TODO (reports, switched off): clear the active report here (VdaTab.tsx:463).
-    final error = prescriptionFileError(mimeType: picked.mimeType, size: picked.size, lang: widget.lang);
-    if (error != null) {
-      setState(() => _attachmentError = error);
-      return;
-    }
-    final bytes = await picked.readBytes();
-    if (!mounted) return;
-    setState(() => _selectedFile = PrescriptionFile(bytes: bytes, name: picked.name, mimeType: picked.mimeType));
   }
 
   @override
@@ -174,31 +99,13 @@ class _ChatInputBarState extends State<ChatInputBar> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: _DeckButton(
-                  key: const Key('take-photo'),
-                  icon: LucideIcons.camera,
-                  label: widget.cameraOpening
-                      ? (hi ? 'कैमरा खुल रहा है…' : 'Opening camera…')
-                      : (hi ? 'फोटो खींचें' : 'Take Photo'),
-                  filled: true,
-                  enabled: enabled && !widget.cameraOpening,
-                  onTap: _takePhoto,
-                ),
-              ),
-              const SizedBox(width: 8),
-              Expanded(
-                child: _DeckButton(
-                  icon: LucideIcons.upload,
-                  label: hi ? 'पर्ची अपलोड करें' : 'Upload Prescription',
-                  filled: false,
-                  enabled: enabled,
-                  onTap: _pickPrescription,
-                ),
-              ),
-            ],
+          _DeckButton(
+            key: const Key('take-photo'),
+            icon: LucideIcons.camera,
+            label: hi ? 'फोटो खींचें' : 'Take Photo',
+            filled: true,
+            enabled: enabled,
+            onTap: widget.onTakePhoto,
           ),
           const SizedBox(height: 8),
           SingleChildScrollView(
@@ -219,14 +126,6 @@ class _ChatInputBarState extends State<ChatInputBar> {
               ],
             ),
           ),
-          if (_selectedFile case final file?) ...[
-            const SizedBox(height: 8),
-            _SelectedFileStrip(file: file, onRemove: () => setState(() => _selectedFile = null)),
-          ],
-          if (widget.cameraError ?? _attachmentError case final error?) ...[
-            const SizedBox(height: 8),
-            _AttachmentErrorStrip(message: error, onClose: _closeError),
-          ],
           const SizedBox(height: 8),
           Row(
             children: [
@@ -241,8 +140,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 
   Widget _textBox(bool hi, bool enabled) {
-    final hasText = _text.text.trim().isNotEmpty || _selectedFile != null;
-    final selectedName = _selectedFile?.name;
+    final hasText = _text.text.trim().isNotEmpty;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
       decoration: BoxDecoration(
@@ -252,15 +150,6 @@ class _ChatInputBarState extends State<ChatInputBar> {
       ),
       child: Row(
         children: [
-          GestureDetector(
-            key: const Key('chat-attach'),
-            onTap: enabled ? _pickPrescription : null,
-            child: const Padding(
-              padding: EdgeInsets.all(4),
-              child: Icon(LucideIcons.paperclip, size: 16, color: VdaColors.slate400),
-            ),
-          ),
-          const SizedBox(width: 6),
           Expanded(
             child: TextField(
               key: const Key('chat-input'),
@@ -271,17 +160,12 @@ class _ChatInputBarState extends State<ChatInputBar> {
               onSubmitted: (_) => _send(),
               style: const TextStyle(fontSize: 12, color: Colors.white),
               decoration: InputDecoration.collapsed(
-                // KNOWN ISSUE #40 (copied): "Ask about …" is English only.
-                hintText: selectedName != null
-                    ? 'Ask about $selectedName...'
-                    : hi
-                    ? 'संदेश लिखें या माइक दबाकर बोलें...'
-                    : 'Type a query or tap microphone...',
+                hintText: hi ? 'संदेश लिखें या माइक दबाकर बोलें...' : 'Type a query or tap microphone...',
                 hintStyle: const TextStyle(fontSize: 12, color: VdaColors.slate500),
               ),
             ),
           ),
-          // The send button appears only when there is text or a file (VdaTab.tsx:1055-1063).
+          // The send button appears only when there is text (VdaTab.tsx:1055-1063).
           if (hasText)
             GestureDetector(
               key: const Key('chat-send'),
@@ -298,7 +182,7 @@ class _ChatInputBarState extends State<ChatInputBar> {
   }
 }
 
-/// "फोटो खींचें" (filled green) and "पर्ची अपलोड करें" (outlined) buttons, at least 48 px tall.
+/// The "फोटो खींचें" button (filled green), at least 48 px tall.
 class _DeckButton extends StatelessWidget {
   const _DeckButton({
     super.key,
@@ -498,131 +382,4 @@ class _RecordingMic extends StatelessWidget {
       ],
     ),
   );
-}
-
-/// The chosen file above the input row: thumbnail or file icon, name, "123.4 KB • JPEG" and an X
-/// (VdaTab.tsx:987-1013).
-class _SelectedFileStrip extends StatelessWidget {
-  const _SelectedFileStrip({required this.file, required this.onRemove});
-
-  final PrescriptionFile file;
-  final VoidCallback onRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      key: const Key('selected-file'),
-      padding: const EdgeInsets.all(8),
-      decoration: BoxDecoration(
-        color: VdaColors.slate900,
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: VdaColors.emerald500.withValues(alpha: 0.4)),
-        boxShadow: const [BoxShadow(color: Color(0x40000000), blurRadius: 15, offset: Offset(0, 10), spreadRadius: -3)],
-      ),
-      child: Row(
-        children: [
-          if (file.isImage)
-            ClipRRect(
-              borderRadius: BorderRadius.circular(8),
-              child: Container(
-                width: 36,
-                height: 36,
-                foregroundDecoration: BoxDecoration(
-                  border: Border.all(color: VdaColors.slate700),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Image.memory(file.bytes, fit: BoxFit.cover, semanticLabel: 'Preview'),
-              ),
-            )
-          else
-            Container(
-              width: 32,
-              height: 32,
-              decoration: BoxDecoration(
-                color: VdaColors.emerald500.withValues(alpha: 0.2),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: const Icon(LucideIcons.fileText, size: 16, color: VdaColors.emerald400),
-            ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Text(
-                  file.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 12,
-                    height: 16 / 12,
-                    fontWeight: FontWeight.w700,
-                    color: VdaColors.slate200,
-                  ),
-                ),
-                Text(
-                  prescriptionFileSizeLine(file.size, file.mimeType),
-                  style: const TextStyle(fontSize: 10, height: 15 / 10, color: VdaColors.slate400),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-          Semantics(
-            button: true,
-            label: 'Remove attachment', // English only, as in the PWA
-            excludeSemantics: true,
-            child: GestureDetector(
-              key: const Key('remove-file'),
-              onTap: onRemove,
-              child: Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(color: VdaColors.slate800, borderRadius: BorderRadius.circular(8)),
-                child: const Icon(LucideIcons.x, size: 14, color: VdaColors.slate400),
-              ),
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-/// The red strip for a file that cannot be sent, with an X (VdaTab.tsx:1015-1022).
-class _AttachmentErrorStrip extends StatelessWidget {
-  const _AttachmentErrorStrip({required this.message, required this.onClose});
-
-  final String message;
-  final VoidCallback onClose;
-
-  @override
-  Widget build(BuildContext context) {
-    return Semantics(
-      liveRegion: true,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-        decoration: BoxDecoration(
-          color: VdaColors.red950.withValues(alpha: 0.8),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: VdaColors.red500.withValues(alpha: 0.4)),
-        ),
-        child: Row(
-          children: [
-            Expanded(
-              child: Text(
-                message,
-                style: const TextStyle(fontSize: 12, height: 16 / 12, color: VdaColors.red300),
-              ),
-            ),
-            GestureDetector(
-              key: const Key('close-attachment-error'),
-              onTap: onClose,
-              child: const Icon(LucideIcons.x, size: 14, color: VdaColors.red400),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

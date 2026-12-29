@@ -7,13 +7,8 @@ import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
 import 'package:sehat_saathi/features/chat/data/chat_api.dart';
 import 'package:sehat_saathi/features/chat/data/session_store.dart';
 import 'package:sehat_saathi/features/chat/domain/chat_models.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_chat_texts.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_providers.dart';
-import 'package:sehat_saathi/features/prescriptions/application/prescription_status_controller.dart';
-import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
-import 'package:sehat_saathi/features/reminders/domain/reminder_models.dart';
-import 'package:sehat_saathi/features/reminders/domain/reminder_rules.dart';
+import 'package:sehat_saathi/features/medicines/application/medicine_questions.dart';
+import 'package:sehat_saathi/features/medicines/application/medicines_controller.dart';
 import 'package:uuid/uuid.dart';
 
 final chatApiProvider = Provider<ChatApi>((ref) => ChatApi(ref.watch(apiClientProvider)));
@@ -183,39 +178,23 @@ class ChatController extends Notifier<ChatState> {
     // A new question never inherits an earlier emergency card (App.tsx:921-923).
     state = state.copyWith(isProcessing: true, emergency: () => null, messages: [...state.messages, userMessage]);
 
-    // KNOWN ISSUE #56 (not built): here the PWA first lets its reminder set-up conversation answer (App.tsx:948-967).
-    // That conversation never starts in the PWA, so nothing is answered here.
+    // "Which medicine is pending?" and the like are answered by the app from the server's Today view, with no
+    // question to Sehat Saathi and no session needed (the PWA answered them from the phone's reminders).
+    final medicineQuestion = classifyMedicineQuestion(userText);
+    if (medicineQuestion != null) {
+      await _answerMedicineQuestion(medicineQuestion, userText, lang, generation);
+      return;
+    }
 
     final session = await _sessionForSend(user, lang, generation);
     if (session.failed) return;
     final sessionId = session.sessionId;
 
     try {
-      // After a message the app wrote about the prescription, a short follow-up ("ye kab lena hai?") is a
-      // prescription question too (App.tsx:1095-1099).
-      ChatMessage? latestAssistant;
-      for (final message in state.messages.reversed) {
-        if (message.sender == 'vda') {
-          latestAssistant = message;
-          break;
-        }
-      }
-      final followsLocalPrescriptionAnswer =
-          (latestAssistant?.id.startsWith('local-prescription-') ?? false) && isPrescriptionMedicineFollowUp(userText);
-      final localSnapshot = await ref.read(medicineRemindersControllerProvider.notifier).reload(user.id);
-      if (generation != _generation) return;
-      // "Which medicine is pending?", "my streak" and the like are answered from the phone (App.tsx:1103-1111).
-      final adherenceAnswer = await ref
-          .read(medicineReminderServiceProvider)
-          .answerAdherenceQuestion(user.id, userText, lang);
-      if (generation != _generation) return;
-      if (adherenceAnswer != null) {
-        _appendSaathiMessage(adherenceAnswer);
-        return;
-      }
-      // A medicine question asks Sehat Saathi to answer from the verified prescription (App.tsx:1112-1118).
-      final prescriptionQuestion =
-          classifyPrescriptionMedicineQuery(userText, localSnapshot) != 'NONE' || followsLocalPrescriptionAnswer;
+      // The PWA flagged medicine questions so Sehat Saathi answered from the prescription it was told about
+      // (`prescription_context_required`, App.tsx:1112-1118). The chat server reads only the earlier prescription
+      // feature, which this app no longer uses, so the flag is never sent: it would answer "not in your
+      // prescription". Answering from the approved plan needs a server change (28 Dec 2026, to raise).
       if (sessionId == null) throw AppException('VDA_SESSION_UNAVAILABLE');
       final pending = _pendingRetry;
       final key =
@@ -223,15 +202,7 @@ class ChatController extends Notifier<ChatState> {
           ? pending.key
           : 'turn-${const Uuid().v4()}';
       attemptedKey = key;
-      final result = await _processSafeTextTurn(
-        userText,
-        sessionId,
-        key,
-        lang,
-        user,
-        generation,
-        prescriptionContextRequired: prescriptionQuestion,
-      );
+      final result = await _processSafeTextTurn(userText, sessionId, key, lang, user, generation);
       if (_pendingRetry?.key == key) _pendingRetry = null;
       if (generation != _generation) return;
 
@@ -284,162 +255,52 @@ class ChatController extends Notifier<ChatState> {
     }
   }
 
-  /// Sends a prescription photo or file (App.tsx:913-1086, the attachment path).
-  ///
-  /// The patient's bubble shows the file, then "मैं आपकी पर्ची देख रही हूँ…", the upload (90 s), ONE status check,
-  /// and the message for this upload. An upload is never retried and never starts a session recovery.
-  /// KNOWN ISSUE #44 (copied): [userText] is shown in the bubble but never sent to Sehat Saathi.
-  Future<void> sendPrescription(PrescriptionFile file, String userText) async {
-    if (state.isProcessing) return;
-    final user = ref.read(authControllerProvider).user;
-    if (user == null) return;
-    final generation = _generation;
-    final lang = ref.read(languageProvider);
-
-    ref.read(chimePlayerProvider).play('start');
-    final now = DateTime.now();
-    final userMessage = ChatMessage(
-      id: 'user-${now.millisecondsSinceEpoch}',
-      sender: 'user',
-      text: userText,
-      textHi: userText,
-      timestamp: chatTimestamp(now),
-      attachment: ChatAttachment(
-        name: file.name,
-        type: file.typeLabel,
-        isImage: file.isImage,
-        previewBytes: file.isImage ? file.bytes : null,
-      ),
-    );
-    state = state.copyWith(isProcessing: true, emergency: () => null, messages: [...state.messages, userMessage]);
-    // An attachment skips the reminder set-up conversation (App.tsx:951-967).
-
-    final session = await _sessionForSend(user, lang, generation);
-    if (session.failed) return;
-    final sessionId = session.sessionId;
-
-    final prescriptions = ref.read(prescriptionApiProvider);
-    final reminders = ref.read(medicineRemindersControllerProvider.notifier);
-    PrescriptionRecord? upload;
-    PrescriptionReminderDraft? uploadDraft;
-    CurrentPrescriptionState? uploadState;
-    if (sessionId != null) {
-      try {
-        // A PROCESSING record on the phone while the upload runs (App.tsx:998-1001).
-        await reminders.beginUpload(user.id);
-        if (generation != _generation) return;
-        _appendSaathiMessage(prescriptionReadingText);
-        upload = await prescriptions.upload(sessionId, file);
-        if (generation != _generation) return;
-        uploadDraft = reminders.draftForUpload(user.id, upload);
-        try {
-          // The full status check, so it also updates the decision banner (App.tsx:1011).
-          uploadState = await ref.read(prescriptionStatusControllerProvider.notifier).refresh(sessionId: sessionId);
-        } catch (_) {
-          // A failed status check is ignored; the upload message below still shows (App.tsx:1010-1014).
-        }
-        if (generation != _generation) return;
-      } catch (error) {
-        try {
-          // The PROCESSING record becomes EXTRACTION_FAILED (App.tsx:1017-1020).
-          await reminders.uploadFailed(user.id);
-        } catch (_) {
-          // Not in the PWA: there a failure here leaves the chat waiting forever; here the error still shows.
-        }
-        if (generation != _generation) return;
-        final texts = uploadErrorTexts(error);
-        final failedAt = DateTime.now();
-        final errorMessage = ChatMessage(
-          id: 'upload-err-${failedAt.millisecondsSinceEpoch}',
-          sender: 'vda',
-          text: texts.text,
-          textHi: texts.textHi,
-          timestamp: chatTimestamp(failedAt),
-        );
-        state = state.copyWith(isProcessing: false, messages: [...state.messages, errorMessage]);
-        return;
-      }
-    }
-
-    if (upload == null || uploadDraft == null) {
-      _appendSaathiMessage('पर्ची से दवा की जानकारी की पुष्टि नहीं हो सकी। कृपया साफ़ फोटो या PDF फिर से अपलोड करें।');
-    } else {
-      try {
-        // Save the prescription on the phone, then explain the result (App.tsx:1039-1081).
-        final snapshot = await reminders.saveUpload(uploadDraft);
-        if (generation != _generation) return;
-        final content = uploadOutcomeContent(upload, uploadState);
-        _appendSaathiMessage(content.text, sections: content.sections);
-        if (uploadDraft.verificationStatus == 'VERIFIED' && sessionId != null) {
-          await reminders.syncContext(sessionId, snapshot);
-          // KNOWN ISSUE #56 (not built): here the PWA offers its reminder set-up conversation (App.tsx:1069-1079).
-          // An upload never comes back VERIFIED, so it never does.
-        }
-      } catch (_) {
-        if (generation != _generation) return;
-        _appendSaathiMessage('पर्ची की जानकारी अभी समझाई नहीं जा सकी। कृपया थोड़ी देर बाद फिर प्रयास करें।');
-      }
-    }
-    if (generation != _generation) return;
-    state = state.copyWith(isProcessing: false);
-  }
-
-  /// The chat message when a health worker decides on a prescription, with the banner's text (App.tsx:528-537).
-  /// [cursor] is `<id>:<status>:<updatedAt>`, so the message id is the PWA's `prescription-status-<cursor>`.
-  /// Read aloud automatically when auto-voice is on, like every new Sehat Saathi message (VoiceController).
-  void addPrescriptionStatusMessage(String cursor, String notice) {
-    final message = ChatMessage(
-      id: 'prescription-status-$cursor',
-      sender: 'vda',
-      agent: 'medication',
-      text: notice,
-      textHi: notice,
-      timestamp: chatTimestamp(DateTime.now()),
-      audioAvailable: true,
-    );
-    state = state.copyWith(messages: [...state.messages, message]);
-  }
-
   int _localMessageSequence = 0;
 
-  /// A Sehat Saathi message the app writes itself, Hindi in every language (App.tsx:365-387).
-  /// Read aloud automatically when auto-voice is on, like every new Sehat Saathi message (VoiceController).
-  void _appendSaathiMessage(String textHi, {List<ChatSection> sections = const []}) {
-    _localMessageSequence++;
-    final now = DateTime.now();
-    final kind = sections.isNotEmpty ? 'local-unverified-extraction' : 'local-prescription';
-    final message = ChatMessage(
-      id: '$kind-${now.millisecondsSinceEpoch}-$_localMessageSequence',
-      sender: 'vda',
-      agent: 'medication',
-      text: textHi,
-      textHi: textHi,
-      timestamp: chatTimestamp(now),
-      audioAvailable: true,
-      sections: sections,
-    );
-    state = state.copyWith(messages: [...state.messages, message]);
+  /// Answers a medicine question from the server's Today view (loaded again first for "pending").
+  Future<void> _answerMedicineQuestion(MedicineQuestion question, String userText, String lang, int generation) async {
+    try {
+      if (question == MedicineQuestion.pending || question == MedicineQuestion.schedule) {
+        await ref.read(medicinesControllerProvider.notifier).load();
+      }
+      if (generation != _generation) return;
+      final medicines = ref.read(medicinesControllerProvider);
+      final answer = answerMedicineQuestion(
+        question,
+        userText,
+        lang: lang,
+        plan: medicines.plan,
+        today: medicines.today,
+      );
+      _localMessageSequence++;
+      final now = DateTime.now();
+      // Read aloud automatically when auto-voice is on, like every new Sehat Saathi message (VoiceController).
+      final message = ChatMessage(
+        id: 'local-medicine-${now.millisecondsSinceEpoch}-$_localMessageSequence',
+        sender: 'vda',
+        agent: 'medication',
+        text: answer,
+        textHi: answer,
+        timestamp: chatTimestamp(now),
+        audioAvailable: true,
+      );
+      state = state.copyWith(messages: [...state.messages, message]);
+    } finally {
+      if (generation == _generation) state = state.copyWith(isProcessing: false);
+    }
   }
 
   /// One question with exactly one retry, using the same key, after an expired session (App.tsx:691-719).
-  /// The retry keeps [prescriptionContextRequired].
   Future<TurnResult> _processSafeTextTurn(
     String text,
     String sessionId,
     String key,
     String lang,
     UserProfile user,
-    int generation, {
-    bool prescriptionContextRequired = false,
-  }) async {
+    int generation,
+  ) async {
     try {
-      return await _api.processQuery(
-        text,
-        lang: lang,
-        sessionId: sessionId,
-        prescriptionContextRequired: prescriptionContextRequired,
-        idempotencyKey: key,
-      );
+      return await _api.processQuery(text, lang: lang, sessionId: sessionId, idempotencyKey: key);
     } on VdaApiError catch (error) {
       if (error.status == 401) {
         await ref.read(authServiceProvider).invalidateAuthentication();
@@ -448,13 +309,7 @@ class ChatController extends Notifier<ChatState> {
       if (!_recoverableSessionCodes.contains(error.code)) rethrow;
       final replacement = await _recoverConversationSession(sessionId, user, generation);
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');
-      return _api.processQuery(
-        text,
-        lang: lang,
-        sessionId: replacement,
-        prescriptionContextRequired: prescriptionContextRequired,
-        idempotencyKey: key,
-      );
+      return _api.processQuery(text, lang: lang, sessionId: replacement, idempotencyKey: key);
     }
   }
 
@@ -473,8 +328,6 @@ class ChatController extends Notifier<ChatState> {
       if (generation == _generation && state.sessionId == failedSessionId) {
         state = state.copyWith(sessionId: () => null);
       }
-      // The new session must be told about the verified plan again (App.tsx:655-656).
-      ref.read(medicineRemindersControllerProvider.notifier).resetContextSync();
       final replacement = await _api.createPatientSession(user.language);
       if (replacement == null) throw AppException('VDA_SESSION_UNAVAILABLE');
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');
@@ -482,10 +335,6 @@ class ChatController extends Notifier<ChatState> {
       if (generation != _generation) throw AppException('AUTH_OPERATION_SUPERSEDED');
       state = state.copyWith(sessionId: () => replacement);
       _sessionInit = Future.value(replacement);
-      // Check the prescription status for the new session (App.tsx:675).
-      // KNOWN ISSUE #48 (copied): if this check fails, the whole recovery fails, so the question gets an error
-      // bubble although the new session works (the next question uses it).
-      await ref.read(prescriptionStatusControllerProvider.notifier).refresh(sessionId: replacement);
       return replacement;
     }
 

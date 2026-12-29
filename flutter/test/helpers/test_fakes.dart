@@ -20,13 +20,14 @@ import 'package:sehat_saathi/features/directions/domain/directions_models.dart';
 import 'package:sehat_saathi/features/facilities/data/device_location.dart';
 import 'package:sehat_saathi/features/facilities/data/facilities_api.dart';
 import 'package:sehat_saathi/features/facilities/domain/facility_models.dart';
-import 'package:sehat_saathi/features/prescriptions/data/prescription_api.dart';
+import 'package:sehat_saathi/features/medicines/data/medicines_api.dart';
+import 'package:sehat_saathi/features/medicines/domain/medicine_models.dart';
+import 'package:sehat_saathi/features/prescriptions/application/rx_status_controller.dart';
 import 'package:sehat_saathi/features/prescriptions/data/prescription_camera.dart';
-import 'package:sehat_saathi/features/prescriptions/data/prescription_file_picker.dart';
-import 'package:sehat_saathi/features/prescriptions/data/prescription_status_store.dart';
+import 'package:sehat_saathi/features/prescriptions/data/rx_api.dart';
+import 'package:sehat_saathi/features/prescriptions/data/rx_approval_store.dart';
 import 'package:sehat_saathi/features/prescriptions/domain/prescription_models.dart';
-import 'package:sehat_saathi/features/reminders/data/reminder_notifications.dart';
-import 'package:sehat_saathi/features/reminders/data/reminder_store_storage.dart';
+import 'package:sehat_saathi/features/prescriptions/domain/rx_models.dart';
 import 'package:sehat_saathi/features/voice/data/speech_player.dart';
 import 'package:sehat_saathi/features/voice/data/voice_api.dart';
 import 'package:sehat_saathi/features/voice/data/voice_recorder.dart';
@@ -137,11 +138,11 @@ TurnResult answerFor(
   nearbyFacilities: facilities,
 );
 
-/// Answers HTTP calls without a network. The handler decides the reply for each request.
+/// Answers HTTP calls without a network. The handler decides the reply for each request (it may wait).
 class FakeHttpAdapter implements HttpClientAdapter {
   FakeHttpAdapter(this.handler);
 
-  final ResponseBody Function(RequestOptions request) handler;
+  final FutureOr<ResponseBody> Function(RequestOptions request) handler;
   final List<RequestOptions> requests = [];
 
   @override
@@ -151,7 +152,7 @@ class FakeHttpAdapter implements HttpClientAdapter {
     Future<void>? cancelFuture,
   ) async {
     requests.add(options);
-    return handler(options);
+    return await handler(options);
   }
 
   @override
@@ -187,22 +188,25 @@ class RecordingChimePlayer implements ChimePlayer {
   void play(String type) => played.add(type);
 }
 
-Map<String, dynamic> userJson({String id = 'user-1', String language = 'hi'}) => {
+/// A patient as `GET /rx/patient/me` sends it (made-up test data). The server's ids are numbers; [id] is sent as
+/// given, so 'user-1' stays readable in tests.
+Map<String, dynamic> userJson({Object id = 'user-1', String language = 'hi', bool profileComplete = true}) => {
   'id': id,
-  'phone': '9876543210',
-  'fullName': 'Test Patient',
+  'name': 'Test Patient',
+  'phone': '9000000001',
   'age': 45,
   'gender': 'male',
   'state': 'Haryana',
   'district': 'Faridabad',
   'language': language,
+  'abha_number': null,
+  'profile_complete': profileComplete,
 };
 
-Map<String, dynamic> authJson({String token = 'access-1', String? refreshToken = 'refresh-1', String? userId}) => {
+/// The answer to `POST /rx/patient/login` and `/signup`.
+Map<String, dynamic> authJson({String token = 'access-1', Object? userId}) => {
   'token': token,
-  'refreshToken': ?refreshToken,
-  'expiresAt': DateTime.now().add(const Duration(hours: 12)).toUtc().toIso8601String(),
-  'user': userJson(id: userId ?? 'user-1'),
+  'patient': userJson(id: userId ?? 'user-1'),
 };
 
 /// A login service for screen tests: answers at once, no network. Records what it was asked.
@@ -211,7 +215,7 @@ class FakeAuthService extends AuthService {
 
   FakeAuthService._(ApiClient client) : super(api: AuthApi(client), client: client, storage: MemoryTokenStorage());
 
-  final List<(String phone, String pin)> logins = [];
+  final List<(String phone, String mpin)> logins = [];
   final List<SignupRequest> signups = [];
 
   /// Set to false to test the "login not saved securely" banner.
@@ -220,21 +224,38 @@ class FakeAuthService extends AuthService {
   @override
   bool get isSessionPersisted => persisted;
 
-  /// When set, login fails with this error (for example the server refusing a wrong PIN).
+  /// When set, login fails with this error (for example the server refusing a wrong MPIN).
   Object? loginError;
 
   @override
-  Future<UserProfile> login(String phone, String pin) async {
-    logins.add((phone, pin));
+  Future<UserProfile> login(String phone, String mpin) async {
+    logins.add((phone, mpin));
     final error = loginError;
     if (error != null) throw error;
     return UserProfile.fromJson(userJson());
   }
 
+  /// When set, sign-up fails with this error (for example a number already registered).
+  Object? signupError;
+
   @override
   Future<UserProfile> signup(SignupRequest request) async {
     signups.add(request);
+    final error = signupError;
+    if (error != null) throw error;
     return UserProfile.fromJson(userJson());
+  }
+
+  final List<(String current, String next)> mpinChanges = [];
+
+  /// When set, changing the MPIN fails with this error.
+  Object? changeMpinError;
+
+  @override
+  Future<void> changeMpin(String current, String next) async {
+    mpinChanges.add((current, next));
+    final error = changeMpinError;
+    if (error != null) throw error;
   }
 
   /// True once something signed the patient out (for example after a 401).
@@ -289,18 +310,10 @@ class FakeAuthService extends AuthService {
 
 /// An AuthService wired to a fake network and in-memory storage.
 class TestAuthSetup {
-  TestAuthSetup(ResponseBody Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
+  TestAuthSetup(FutureOr<ResponseBody> Function(RequestOptions request) handler) : adapter = FakeHttpAdapter(handler) {
     client = ApiClient('http://test', dio: Dio()..httpClientAdapter = adapter);
-    service = AuthService(
-      api: AuthApi(client),
-      client: client,
-      storage: storage,
-      suspendReminderAlarms: (patientId) async => suspendedAlarms.add((patientId, adapter.requests.length)),
-    );
+    service = AuthService(api: AuthApi(client), client: client, storage: storage);
   }
-
-  /// Each patient whose medicine alarms were stopped, with the number of server calls made before that.
-  final List<(String, int)> suspendedAlarms = [];
 
   final FakeHttpAdapter adapter;
   final MemoryTokenStorage storage = MemoryTokenStorage();
@@ -308,231 +321,9 @@ class TestAuthSetup {
   late final AuthService service;
 }
 
-/// A prescription service with no network: records uploads and answers from [onUpload] / [onCurrent].
-class FakePrescriptionApi extends PrescriptionApi {
-  FakePrescriptionApi() : super(ApiClient(''));
-
-  final List<({String sessionId, PrescriptionFile file})> uploads = [];
-  PrescriptionRecord Function(PrescriptionFile file) onUpload = (_) =>
-      const PrescriptionRecord(id: 'rec-1', extractionStatus: 'EXTRACTED', verificationStatus: 'PENDING_VERIFICATION');
-  FutureOr<CurrentPrescriptionState> Function() onCurrent = () => const CurrentPrescriptionState();
-  int statusChecks = 0;
-
-  /// The session of each status check, in order.
-  final List<String> statusSessionIds = [];
-
-  @override
-  Future<PrescriptionRecord> upload(String sessionId, PrescriptionFile file) async {
-    uploads.add((sessionId: sessionId, file: file));
-    return onUpload(file);
-  }
-
-  @override
-  Future<CurrentPrescriptionState> current(String sessionId) async {
-    statusChecks++;
-    statusSessionIds.add(sessionId);
-    return onCurrent();
-  }
-
-  /// Each `/prescription-context` call, in order.
-  final List<
-    ({String sessionId, String recordId, int planRevision, List<({String medicineName, List<String> times})> reminders})
-  >
-  contextCalls = [];
-
-  /// Set to make `/prescription-context` fail.
-  Object? contextError;
-
-  @override
-  Future<void> refreshContext(
-    String sessionId,
-    String recordId,
-    int planRevision,
-    List<({String medicineName, List<String> times})> reminders,
-  ) async {
-    contextCalls.add((sessionId: sessionId, recordId: recordId, planRevision: planRevision, reminders: reminders));
-    final error = contextError;
-    if (error != null) throw error;
-  }
-}
-
-/// Keeps the reminder store in memory instead of phone storage.
-class MemoryReminderStoreStorage extends ReminderStoreStorage {
-  MemoryReminderStoreStorage([this.value]);
-
-  String? value;
-  int writes = 0;
-
-  @override
-  Future<String?> read() async => value;
-
-  @override
-  Future<void> write(String value) async {
-    writes++;
-    this.value = value;
-  }
-}
-
-/// Records alarms instead of scheduling them on a phone.
-class FakeReminderNotifications implements ReminderNotifications {
-  FakeReminderNotifications({this.supported = true, this.granted = true, this.grantOnRequest = true});
-
-  @override
-  final bool supported;
-  bool granted;
-  bool grantOnRequest;
-  int permissionRequests = 0;
-
-  /// Alarms waiting, by id.
-  final Map<int, ReminderAlarm> scheduled = {};
-  final List<List<int>> cancelCalls = [];
-  final List<List<ReminderAlarm>> scheduleCalls = [];
-
-  @override
-  Future<bool> isPermissionGranted() async => granted;
-
-  @override
-  Future<bool> requestPermission() async {
-    permissionRequests++;
-    granted = grantOnRequest;
-    return granted;
-  }
-
-  @override
-  Future<void> cancel(List<int> ids) async {
-    cancelCalls.add(ids);
-    ids.forEach(scheduled.remove);
-  }
-
-  @override
-  Future<void> schedule(List<ReminderAlarm> alarms) async {
-    scheduleCalls.add(alarms);
-    for (final alarm in alarms) {
-      scheduled[alarm.id] = alarm;
-    }
-  }
-
-  @override
-  Future<List<PendingReminderAlarm>> pending() async => [
-    for (final alarm in scheduled.values) PendingReminderAlarm(id: alarm.id, patientId: alarm.patientId),
-  ];
-
-  /// Who is listening for alarm taps, and how many times listening started.
-  final List<void Function(ReminderAlarmResponse response)> listeners = [];
-  int listenCalls = 0;
-
-  /// Set to make [listen] fail, as when the phone's notification system cannot be set up.
-  Object? listenError;
-
-  @override
-  Future<void Function()> listen(void Function(ReminderAlarmResponse response) onResponse) async {
-    listenCalls++;
-    if (listenError != null) throw listenError!;
-    listeners.add(onResponse);
-    return () => listeners.remove(onResponse);
-  }
-
-  /// The patient taps an alarm ([actionId] null) or one of its buttons.
-  void tap(String? actionId, {required String patientId, required String reminderId, required String time}) {
-    final response = ReminderAlarmResponse(
-      actionId: actionId,
-      patientId: patientId,
-      reminderId: reminderId,
-      scheduledTime: time,
-    );
-    for (final listener in [...listeners]) {
-      listener(response);
-    }
-  }
-}
-
-/// A verified medicine as the backend sends it in a verified plan.
-PrescriptionMedicine verifiedMedicine(
-  String name, {
-  String? strength = '5 mg',
-  String? frequency = 'once daily',
-  String? timing,
-  String? confidence = 'WORKER_VERIFIED',
-}) => PrescriptionMedicine(
-  medicationName: name,
-  strength: strength,
-  frequency: frequency,
-  timing: timing,
-  confidence: confidence,
-);
-
-/// A verified, active plan as the status reply's `activePlan`.
-PrescriptionRecord verifiedPlan({
-  String id = 'rec-1',
-  int planRevision = 1,
-  String? updatedAt = '2026-12-09T10:00:00Z',
-  List<PrescriptionMedicine>? medications,
-}) => PrescriptionRecord(
-  id: id,
-  extractionStatus: 'EXTRACTED',
-  verificationStatus: 'VERIFIED',
-  activePlan: true,
-  planRevision: planRevision,
-  updatedAt: updatedAt,
-  medications: medications ?? [verifiedMedicine('Amlodipine'), verifiedMedicine('Metformin', frequency: 'twice daily')],
-);
-
-/// Keeps the prescription status and notice in memory instead of phone storage.
-class MemoryPrescriptionStatusStore extends PrescriptionStatusStore {
-  final Map<String, String> cursors = {};
-  final Map<String, String> notices = {};
-
-  @override
-  Future<String?> readCursor(String userId) async => cursors[userId];
-
-  @override
-  Future<void> saveCursor(String userId, String cursor) async => cursors[userId] = cursor;
-
-  @override
-  Future<String?> readNotice(String userId) async => notices[userId];
-
-  @override
-  Future<void> saveNotice(String userId, String notice) async => notices[userId] = notice;
-
-  @override
-  Future<void> removeNotice(String userId) async => notices.remove(userId);
-}
-
-/// A status reply whose newest submission has [status], for status-check tests.
-CurrentPrescriptionState statusReply(
-  String status, {
-  String id = 'rec-1',
-  String? updatedAt = '2026-12-09T10:00:00Z',
-}) => CurrentPrescriptionState(
-  latestSubmission: PrescriptionSubmission(
-    id: id,
-    extractionStatus: 'EXTRACTED',
-    verificationStatus: status,
-    updatedAt: updatedAt,
-  ),
-);
-
-/// A file chooser that returns [next] instead of opening a dialog.
-class FakePrescriptionFilePicker extends PrescriptionFilePicker {
-  FakePrescriptionFilePicker();
-
-  PickedPrescription? next;
-
-  @override
-  Future<PickedPrescription?> pick() async => next;
-}
-
 /// A valid 1 x 1 PNG, so image thumbnails can be drawn in widget tests.
 final tinyPng = base64Decode(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-);
-
-/// A picked file that reports [size] bytes. An image reads as [tinyPng]; anything else as [size] zero bytes.
-PickedPrescription pickedFile(String name, String mimeType, {int size = 2048}) => PickedPrescription(
-  name: name,
-  mimeType: mimeType,
-  size: size,
-  readBytes: () async => mimeType.startsWith('image/') ? tinyPng : Uint8List(size),
 );
 
 /// A real JPEG of [width] x [height], as a phone camera would return it.
@@ -765,3 +556,193 @@ class FakeDirectionsApi extends DirectionsApi {
     return onDirections(need, facilityId);
   }
 }
+
+/// The prescription reader with no network: answers from [onUpload] / [onStatus] (a value, or an exception to throw)
+/// and records the calls.
+class FakeRxApi extends RxApi {
+  FakeRxApi({bool? approved = true}) : super(ApiClient('')) {
+    onStatus = () => RxStatus(approved: approved, photos: const []);
+  }
+
+  final List<PrescriptionFile> uploads = [];
+  FutureOr<RxUploadResult> Function(PrescriptionFile photo) onUpload = (_) => const RxUploaded(7);
+  late FutureOr<RxStatus> Function() onStatus;
+
+  /// When set, [upload] waits for it, so a test can look at the "sending" state.
+  Completer<void>? pendingUpload;
+  int statusCalls = 0;
+
+  @override
+  Future<RxUploadResult> upload(PrescriptionFile photo) async {
+    uploads.add(photo);
+    if (pendingUpload case final wait?) await wait.future;
+    return onUpload(photo);
+  }
+
+  @override
+  Future<RxStatus> status() async {
+    statusCalls++;
+    return onStatus();
+  }
+}
+
+/// The approval flag in memory, per user.
+class MemoryRxApprovalStore extends RxApprovalStore {
+  MemoryRxApprovalStore([Set<String>? approved]) : approved = approved ?? {};
+
+  final Set<String> approved;
+
+  @override
+  Future<bool> read(String userId) async => approved.contains(userId);
+
+  @override
+  Future<void> save(String userId) async => approved.add(userId);
+
+  @override
+  Future<void> remove(String userId) async => approved.remove(userId);
+}
+
+/// A prescription status that never asks the server, for screens whose tests are not about the approval lock.
+class FixedRxStatusController extends RxStatusController {
+  FixedRxStatusController({this.approved = true});
+
+  final bool? approved;
+
+  @override
+  RxStatusState build() => RxStatusState(approved: approved);
+
+  @override
+  Future<void> start() async {}
+
+  @override
+  Future<void> loadRemembered() async {}
+
+  @override
+  Future<void> refresh() async {}
+}
+
+/// The medicines service with no network: answers from [onPlan] / [onToday] and records the patient's answers.
+class FakeMedicinesApi extends MedicinesApi {
+  FakeMedicinesApi({MedicinePlan? plan, MedicinesToday? today}) : super(ApiClient('')) {
+    if (plan != null) onPlan = () => plan;
+    if (today != null) onToday = () => today;
+  }
+
+  FutureOr<MedicinePlan> Function() onPlan = () => const MedicinePlan();
+  FutureOr<MedicinesToday> Function() onToday = () => const MedicinesToday(day: '2026-12-28');
+
+  /// When set, the matching answer call throws it.
+  Object? answerError;
+  Object? timesError;
+  Object? visitError;
+
+  int planCalls = 0;
+  int todayCalls = 0;
+  final List<({String day, DoseSlot slot, DoseResponse response, String notificationId})> answers = [];
+  final List<Map<DoseSlot, String>> savedTimes = [];
+  final List<({int followupId, bool visited})> visits = [];
+
+  @override
+  Future<MedicinePlan> plan() async {
+    planCalls++;
+    return onPlan();
+  }
+
+  @override
+  Future<MedicinesToday> today() async {
+    todayCalls++;
+    return onToday();
+  }
+
+  @override
+  Future<void> answerSlot({
+    required String day,
+    required DoseSlot slot,
+    required DoseResponse response,
+    required String notificationId,
+  }) async {
+    if (answerError case final error?) throw error;
+    answers.add((day: day, slot: slot, response: response, notificationId: notificationId));
+  }
+
+  @override
+  Future<void> saveReminderTimes(Map<DoseSlot, String> times) async {
+    if (timesError case final error?) throw error;
+    savedTimes.add(times);
+  }
+
+  @override
+  Future<void> answerVisit(int followupId, {required bool visited}) async {
+    if (visitError case final error?) throw error;
+    visits.add((followupId: followupId, visited: visited));
+  }
+}
+
+/// An approved plan: Amlodipine in the morning, Metformin morning and night after food, a visit and a test.
+MedicinePlan samplePlan({Set<DoseSlot> timesChosen = const {}}) => MedicinePlan(
+  prescriptionId: 12,
+  medicines: const [
+    PlanMedicine(lineId: 1, name: 'Amlodipine', strength: '5 mg', slots: {DoseSlot.morning: 1}, unit: 'tablet'),
+    PlanMedicine(
+      lineId: 2,
+      name: 'Metformin',
+      strength: '500 mg',
+      slots: {DoseSlot.morning: 1, DoseSlot.night: 0.5},
+      unit: 'tablet',
+      food: 'after',
+      until: '2027-01-26',
+    ),
+  ],
+  asNeeded: const [PlanMedicine(lineId: 3, name: 'Paracetamol', strength: '500 mg', unit: 'tablet')],
+  followups: const [
+    PlanFollowup(id: 7, isTest: false, dueDate: '2027-01-11', text: 'Review after 14 days'),
+    PlanFollowup(id: 8, isTest: true, dueDate: '2027-01-09', text: 'FBS'),
+  ],
+  times: const {DoseSlot.morning: '08:00', DoseSlot.afternoon: '14:00', DoseSlot.night: '21:00', DoseSlot.any: '09:00'},
+  timesChosen: timesChosen,
+);
+
+/// Today for [samplePlan]: the morning answered with [morning] (null: not yet, due now), the night not yet due.
+MedicinesToday sampleToday({
+  DoseResponse? morning,
+  bool needsTimes = false,
+  List<TodayVisit> visits = const [],
+  String day = '2026-12-28',
+}) => MedicinesToday(
+  day: day,
+  needsTimes: needsTimes,
+  visits: visits,
+  doses: [
+    TodayDose(
+      lineId: 1,
+      name: 'Amlodipine',
+      strength: '5 mg',
+      slot: DoseSlot.morning,
+      time: '08:00',
+      unit: 'tablet',
+      response: morning,
+      dueNow: morning != DoseResponse.taken,
+    ),
+    TodayDose(
+      lineId: 2,
+      name: 'Metformin',
+      strength: '500 mg',
+      slot: DoseSlot.morning,
+      time: '08:00',
+      unit: 'tablet',
+      food: 'after',
+      response: morning,
+      dueNow: morning != DoseResponse.taken,
+    ),
+    const TodayDose(
+      lineId: 2,
+      name: 'Metformin',
+      strength: '500 mg',
+      slot: DoseSlot.night,
+      time: '21:00',
+      amount: 0.5,
+      unit: 'tablet',
+      food: 'after',
+    ),
+  ],
+);

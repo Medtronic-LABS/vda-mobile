@@ -5,18 +5,12 @@ import 'package:sehat_saathi/features/auth/application/auth_service.dart';
 import 'package:sehat_saathi/features/auth/data/auth_api.dart';
 import 'package:sehat_saathi/features/auth/data/token_storage.dart';
 import 'package:sehat_saathi/features/auth/domain/auth_models.dart';
-import 'package:sehat_saathi/features/reminders/application/medicine_reminders_controller.dart';
 
 final apiClientProvider = Provider<ApiClient>((ref) => ApiClient(AppConfig.apiBaseUrl));
 final tokenStorageProvider = Provider<TokenStorage>((ref) => TokenStorage());
 final authServiceProvider = Provider<AuthService>((ref) {
   final client = ref.watch(apiClientProvider);
-  return AuthService(
-    api: AuthApi(client),
-    client: client,
-    storage: ref.watch(tokenStorageProvider),
-    suspendReminderAlarms: (patientId) => ref.read(medicineReminderServiceProvider).suspendNotifications(patientId),
-  );
+  return AuthService(api: AuthApi(client), client: client, storage: ref.watch(tokenStorageProvider));
 });
 
 /// Which screen the app shows before the main app (PWA App.tsx:1303-1348).
@@ -52,7 +46,7 @@ class AuthController extends Notifier<AuthState> {
 
   AuthService get _service => ref.read(authServiceProvider);
 
-  /// Called by the service when the patient changes, e.g. signed out because a refresh was rejected.
+  /// Called by the service when the patient changes, e.g. signed out because the server refused the token.
   void _onUserChanged(UserProfile? user) {
     if (user != null) {
       state = AuthState(AuthPhase.signedIn, user);
@@ -79,8 +73,11 @@ class AuthController extends Notifier<AuthState> {
     state = const AuthState(AuthPhase.signedOut);
   }
 
-  /// Saves the Profile tab's changes. The service then reports the new profile, which updates [state].
+  /// Saves profile changes. The service then reports the new profile, which updates [state].
   Future<UserProfile> updateProfile(ProfileUpdate update) => _service.updateProfile(update);
+
+  /// Changes the MPIN and signs in again with it (see [AuthService.changeMpin]).
+  Future<void> changeMpin(String current, String next) => _service.changeMpin(current, next);
 }
 
 final authControllerProvider = NotifierProvider<AuthController, AuthState>(AuthController.new);

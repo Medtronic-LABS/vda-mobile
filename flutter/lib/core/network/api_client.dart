@@ -5,7 +5,8 @@ import 'package:dio/dio.dart';
 import 'package:sehat_saathi/core/network/api_exceptions.dart';
 import 'package:sehat_saathi/core/network/trace_context.dart';
 
-typedef RefreshHandler = Future<bool> Function();
+/// Called when the server no longer accepts the sign-in (HTTP 401 on a signed-in call).
+typedef UnauthorizedHandler = void Function();
 
 /// A finished HTTP exchange. The body is decoded JSON when the server sent JSON.
 class ApiResponse {
@@ -19,11 +20,12 @@ class ApiResponse {
 
 /// The connection to the VDA backend.
 ///
-/// Copies the PWA's `fetchWithTimeout` rules (vda-mobile/src/services/api.ts:133-205):
-/// - one total timeout per call, covering the whole response (20 s by default);
-/// - renew the login 60 s before the access token expires;
-/// - after a 401, renew once and retry only if the call is safe to repeat (GET, HEAD or has an Idempotency-Key);
-/// - stop if the signed-in account changed while the call was running;
+/// - one total timeout per call, covering the whole response (20 s by default; PWA `fetchWithTimeout`,
+///   vda-mobile/src/services/api.ts:133-205);
+/// - one sign-in token, valid 30 days, with no renewal (the backend's patient sign-in): a 401 on a signed-in call
+///   means the sign-in is no longer accepted (expired, MPIN changed or reset, account turned off), and the
+///   [UnauthorizedHandler] takes the patient to the sign-in screen;
+/// - a call made with another account's token is refused before it is sent;
 /// - the same timeout and offline messages.
 class ApiClient {
   ApiClient(this.baseUrl, {Dio? dio}) : _dio = dio ?? Dio();
@@ -32,26 +34,14 @@ class ApiClient {
   final Dio _dio;
 
   String? _authToken;
-  String? _accountId;
-  RefreshHandler? _refreshHandler;
-  DateTime? _accessExpiresAt;
+  UnauthorizedHandler? _unauthorizedHandler;
 
   bool get isConfigured => baseUrl.isNotEmpty;
   String? get authToken => _authToken;
 
-  void setRefreshHandler(RefreshHandler handler) => _refreshHandler = handler;
+  void setUnauthorizedHandler(UnauthorizedHandler handler) => _unauthorizedHandler = handler;
   void setAuthToken(String token) => _authToken = token;
-  void setAccountId(String? id) => _accountId = id;
-
-  void setAccessExpiry(String? isoTime) {
-    _accessExpiresAt = isoTime == null ? null : DateTime.tryParse(isoTime);
-  }
-
-  void clearAuthToken() {
-    _authToken = null;
-    _accessExpiresAt = null;
-    _accountId = null;
-  }
+  void clearAuthToken() => _authToken = null;
 
   /// Headers for JSON calls; adds the bearer token when signed in (PWA `getHeaders`, api.ts:253-262).
   Map<String, String> jsonHeaders() => {
@@ -66,11 +56,13 @@ class ApiClient {
     if (RegExp(r'/voice/tts$').hasMatch(url)) return const Duration(seconds: 150);
     if (RegExp(r'/voice/stt$').hasMatch(url)) return const Duration(seconds: 45);
     if (RegExp(r'/reports(?:/|\?|$)').hasMatch(url)) return const Duration(seconds: 150);
-    if (RegExp(r'/prescriptions(?:\?|$)').hasMatch(url)) return const Duration(seconds: 90);
+    // A prescription photo for the reader (up to 15 MB on the server) can be slow on a village connection.
+    if (RegExp(r'/rx/uploads$').hasMatch(url)) return const Duration(seconds: 90);
     return const Duration(seconds: 20);
   }
 
-  static final RegExp _authEndpoint = RegExp(r'/api/v1/auth/(?:signup|login|refresh|logout)(?:\?|$)');
+  /// Sign-up and sign-in: a 401 there means a wrong number or MPIN, not an expired sign-in.
+  static final RegExp _signInEndpoint = RegExp(r'/api/v1/rx/patient/(?:signup|login)(?:\?|$)');
 
   VdaApiError _accountChanged() =>
       VdaApiError('Account changed. Please retry this action.', 0, code: 'AUTH_OPERATION_SUPERSEDED');
@@ -83,22 +75,10 @@ class ApiClient {
     ResponseType responseType = ResponseType.json,
   }) async {
     final authorized = headers.containsKey('Authorization');
-    final authEndpoint = _authEndpoint.hasMatch(url);
-    final requestAccountId = _accountId;
-    if (authorized && headers['Authorization'] != 'Bearer $_authToken') throw _accountChanged();
-
-    final expiresAt = _accessExpiresAt;
-    if (authorized &&
-        !authEndpoint &&
-        _refreshHandler != null &&
-        expiresAt != null &&
-        !DateTime.now().isBefore(expiresAt.subtract(const Duration(seconds: 60)))) {
-      await _refreshHandler!();
-    }
+    final sentAuthorization = headers['Authorization'];
+    if (authorized && sentAuthorization != 'Bearer $_authToken') throw _accountChanged();
 
     final sendHeaders = Map<String, String>.of(headers);
-    if (authorized && requestAccountId != null && _accountId != requestAccountId) throw _accountChanged();
-    if (authorized && _authToken != null) sendHeaders['Authorization'] = 'Bearer $_authToken';
     // Observability addition (not in the PWA): one trace ID per request, random IDs only.
     sendHeaders.putIfAbsent('traceparent', newTraceparent);
 
@@ -109,22 +89,13 @@ class ApiClient {
       cancelToken.cancel('timeout');
     });
     try {
-      final sentAuthorization = sendHeaders['Authorization'];
-      var response = await _request(method, url, sendHeaders, body, cancelToken, responseType);
-      if (response.statusCode == 401 && authorized && !authEndpoint && _refreshHandler != null) {
-        final renewed = (_authToken != null && sentAuthorization != 'Bearer $_authToken')
-            ? true
-            : await _refreshHandler!();
-        if (requestAccountId != null && _accountId != requestAccountId) throw _accountChanged();
-        if (renewed && _authToken != null) {
-          final upper = method.toUpperCase();
-          final safeRetry = upper == 'GET' || upper == 'HEAD' || sendHeaders.containsKey('Idempotency-Key');
-          if (!safeRetry) {
-            throw VdaApiError('Sign-in renewed. Please retry this action.', 0, code: 'AUTH_RETRY_REQUIRED');
-          }
-          sendHeaders['Authorization'] = 'Bearer $_authToken';
-          response = await _request(method, url, sendHeaders, body, cancelToken, responseType);
-        }
+      final response = await _request(method, url, sendHeaders, body, cancelToken, responseType);
+      // Only a refusal of the sign-in in use now: a late answer for an earlier account changes nothing.
+      if (response.statusCode == 401 &&
+          authorized &&
+          !_signInEndpoint.hasMatch(url) &&
+          sentAuthorization == 'Bearer $_authToken') {
+        _unauthorizedHandler?.call();
       }
       return ApiResponse(response.statusCode ?? 0, response.data);
     } on DioException {
